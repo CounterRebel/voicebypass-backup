@@ -169,10 +169,12 @@ original, even if its hash is mistakenly included in that list. The launcher
 working tree saves copies beside the replaced DLLs as `vivoxsdk_x64.dll.original`
 and, when an original exists, `version.dll.original`. It also keeps a managed
 backup and refuses to overwrite an existing `.original` file. Older installs
-retain their existing backup layout. The Add-ons integration is under
-development; it is not yet ready for players. Installation and restore for
-protected game folders still need a safe elevation path, and a local preview
-installation is not signed installation evidence.
+retain their existing backup layout. The optional manifest entry and the
+install/restore code, with their own tests, are submitted as their own PR
+against the launcher. Wiring that code into the launcher's UI and its
+existing elevation path for protected game folders (the launcher already has
+elevated install flows for other add-on types) is the launcher maintainers'
+own integration decision, not something this project does on their behalf.
 The signed-offer status check and voice-ticket renewal operation (guarded by
 account and sign-in session identity) are implemented in the launcher working
 tree, but the addon is not yet reachable in a public release: its signed,
