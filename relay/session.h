@@ -35,6 +35,7 @@ public:
 	bool connect(const std::string& host, std::uint16_t port, const secure::Key& key, std::string& error) {
 		return client_.connect(host, port, key, error);
 	}
+	void enable_key_rotation(bool enabled = true) { client_.enable_key_rotation(enabled); }
 	Client::State connection_state() const { return client_.state(); }
 	const std::string& channel() const { return channel_; }
 	bool command_pending() const { return pending_ != 0; }

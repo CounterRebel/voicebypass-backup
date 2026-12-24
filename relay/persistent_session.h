@@ -38,6 +38,7 @@ public:
 		failures_ = 0;
 		legacy_heartbeat_ = false;
 		account_verified_ = false;
+		use_key_rotation_ = false;
 	}
 
 	bool set_room(const std::string& room, std::string& error) {
@@ -77,6 +78,7 @@ public:
 		if (state_ == State::disconnected) { error = "persistent relay session is stopped"; return false; }
 		if (state_ == State::backoff) {
 			if (now < retry_at_) return true;
+			session_.enable_key_rotation(use_key_rotation_);
 			if (!session_.connect(host_, port_, error)) return retry(now, error);
 			state_ = State::connecting;
 			deadline_ = now + operation_timeout_ms;
@@ -143,8 +145,12 @@ public:
 	}
 
 private:
-	bool retry(std::uint64_t now, std::string&) {
+	bool retry(std::uint64_t now, std::string& error) {
 		session_.close();
+		if (!use_key_rotation_ && (error.find("relay closed") != std::string::npos ||
+			error.find("invalid client hello") != std::string::npos)) {
+			use_key_rotation_ = true;
+		}
 		state_ = State::backoff;
 		legacy_heartbeat_ = false;
 		account_verified_ = false;
@@ -168,6 +174,7 @@ private:
 	unsigned failures_ = 0;
 	bool legacy_heartbeat_ = false;
 	bool account_verified_ = false;
+	bool use_key_rotation_ = false;
 };
 
 } // namespace voice_relay
