@@ -1,58 +1,42 @@
-UT4 COMMUNITY CONVERGENCE LAUNCHER 1.0 - INSTALLER
+UT4 COMMUNITY CONVERGENCE LAUNCHER - INSTALLER
 
-This package installs account setup, the updated real-audio Vivox SDK and
-mic-overlay DLL. Close UT4 first. The VPS must use UT4VoiceServer-Automatic.
-No relay key or server address is entered by players; successful HTTPS
-account enrollment saves the transport credential and ticket using DPAPI.
+This package installs account setup, the real-audio Vivox-compatible SDK and
+mic-overlay DLL. Close UT4 first. The relay operator must provide the matching
+ticket service and relay. Account enrollment stores the ticket and transport
+credential using Windows DPAPI for the signed-in user.
 
 1. Extract the complete installer ZIP to a folder.
-2. Double-click UT4 Community Convergence Installer.exe. Keep the other files
-   together in the same folder; the legacy-named installer is required for
-   compatibility. Windows automatically shows the administrator permission
-   prompt; approve it with administrator credentials. Per-user files, settings,
-   account setup, and DPAPI credentials remain tied to the signed-in desktop
-   user even if another administrator approves the prompt.
-3. Read the disclaimer in the installer and tick the agreement box.
-4. Click Install. The default UT4 installation folder is detected automatically.
-   If UT4 is installed elsewhere, choose the folder that directly contains both
-   Engine and UnrealTournament. After installation, choose Yes to open account
-   setup and start UT4, or No to close the installer. Use the desktop "UT4
-   Convergence Account Setup" shortcut to set up or change accounts later.
-5. If you choose Yes, enter the player's UT4 username and password in the masked console window.
-   Usernames may contain spaces and letters from any language; account input is
-   read as Unicode and transmitted as UTF-8 without changing those characters.
-   If the master service rejects the credentials, the player gets up to three
-   attempts to correct the username or password. The installer itself never
-   handles the password. voice_login.exe protects the credentials with
-   Windows DPAPI for this Windows user, then uses a one-time exchange code to
-   obtain the voice ticket from this project's own ticket service.
-6. After account setup succeeds and the credentials are verified, the installer
-   starts UT4 and closes. If setup fails, use the desktop "UT4 Convergence
-   Account Setup" shortcut to retry.
-7. Later, start the game with the "UT4 Community Convergence Launcher" desktop
-   shortcut. Before every launch it silently signs in, renews the voice ticket
-   and relay credential, then creates a separate fresh one-time game login. The
-   password does not need to be entered again when the voice ticket expires.
-   If renewal fails, UT4 is not launched. Use "UT4 Convergence Account Setup"
-   to replace missing or outdated saved credentials.
-8. The same shortcut checks the latest stable GitHub release before starting
-   UT4. New signed client releases install automatically; approve Windows'
-   administrator prompt when game DLLs need updating. If no saved account is
-   present after an update, account setup opens automatically. Account
-   credentials are preserved. Updates are never applied while UT4 is running.
-   If the update check fails, the launcher reports an error and does not start
-   UT4.
-9. Use the "UT4 Convergence Uninstaller" desktop shortcut to remove the client.
-   It always asks for confirmation before restoring factory UT4 files, deleting
-   saved credentials, and removing launcher shortcuts.
+2. Double-click UT4 Community Convergence Installer.exe. Keep all package files
+   together. This legacy standalone installer requires administrator permission
+   to replace game DLLs and maintain recovery files. Account setup and relay
+   configuration are performed for the signed-in desktop user.
+3. Read the disclaimer and tick the agreement box. Click Install. Select the
+   UT4 folder containing both Engine and UnrealTournament if it is not detected.
+4. Choose whether to open account setup and start UT4 now. Enter the player's
+   UT4 username and password when prompted. The installer does not handle the
+   password; voice_login.exe stores the account credentials with DPAPI for the
+   current user. Use the UT4 Convergence Account Setup desktop shortcut later
+   to retry or change accounts.
+5. Start UT4 using the UT4 Community Convergence Launcher desktop shortcut.
+   Before each launch, the helper renews the voice ticket and obtains a separate
+   game login code. If renewal fails, the game is not launched. The helper also
+   renews voice credentials periodically while the launched game remains open.
+6. Use the UT4 Convergence Uninstaller desktop shortcut to restore the saved game
+   files and remove client credentials and shortcuts. Confirmation is required.
+
+The current launcher does not check for or install client updates. Older
+installed packages may still contain their previous updater.
+
+The relay endpoint is stored in %LOCALAPPDATA%\UT4VoiceRelay\connection.ini.
+The installer preserves an existing file and, when creating it, uses existing
+VIVOX_RELAY_HOST and VIVOX_RELAY_PORT settings if present. It does not write
+persistent environment variables. Invalid configuration must be corrected
+before voice can connect.
 
 In deathmatch, voice and speaking indicators are shared with players in the
 same match. Team modes remain team-scoped. Push-to-talk and player mute still
 apply.
 
-The installer extracts the UT4 game icon from the local UT4 executable when
-available. It is unofficial community software and is not affiliated with or
-endorsed by Epic Games, Unreal Tournament, or Vivox.
-
-Only install this package if you trust this software and its operator. Review
-the disclaimer shown in the GUI before accepting.
+This is unofficial community software, not affiliated with or endorsed by
+Epic Games, Unreal Tournament, or Vivox. Only install it if you trust the
+software and its operator. Review the installer disclaimer before accepting.
