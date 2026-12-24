@@ -690,7 +690,115 @@ bool revert_client_installation(const std::wstring& root, std::wstring& error) {
 	return true;
 }
 
+bool is_nonempty_file(const std::wstring& path) {
+	WIN32_FILE_ATTRIBUTE_DATA attributes{};
+	if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &attributes) ||
+		(attributes.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) return false;
+	ULARGE_INTEGER size{};
+	size.HighPart = attributes.nFileSizeHigh;
+	size.LowPart = attributes.nFileSizeLow;
+	return size.QuadPart > 0;
+}
+
+bool has_saved_voice_account() {
+	return is_nonempty_file(g_user_local_app_data + L"\\UT4VoiceClient\\username.bin") &&
+		is_nonempty_file(g_user_local_app_data + L"\\UT4VoiceClient\\password.bin");
+}
+
+// Applies a verified update package in place with staged, rollback-safe file
+// replacement: every destination file is written beside its target with a
+// unique suffix (and the previous file backed up) before any swap occurs, so
+// a failure partway through restores every file to its pre-update state.
+bool apply_client_update(const std::wstring& root, const std::wstring& package, std::wstring& error,
+	bool check_running_process = true) {
+	client_update::Payload payload;
+	if (!is_valid_ut4_root(root) || !client_update::verify_package(package, error, &payload)) {
+		if (error.empty()) error = L"The update target is not a UT4 installation.";
+		return false;
+	}
+	std::wstring running_error;
+	if (check_running_process && is_game_running(running_error)) {
+		error = running_error.empty() ? L"Close UT4 before updating the voice client." : running_error;
+		return false;
+	}
+	const std::wstring directory = g_user_local_app_data + L"\\UT4VoiceClient";
+	if (!ensure_directory(directory)) { error = L"The installed client directory is unavailable."; return false; }
+	std::vector<std::pair<std::wstring, std::wstring>> files{
+		{L"version.dll", root + L"\\Engine\\Binaries\\Win64\\version.dll"},
+		{L"vivoxsdk_x64.dll", root + L"\\UnrealTournament\\Plugins\\NotForLicensees\\Vivox\\Binaries\\Win64\\vivoxsdk_x64.dll"},
+		{L"version.dll", directory + L"\\version.dll"},
+		{L"vivoxsdk_x64.dll", directory + L"\\vivoxsdk_x64.dll"},
+		{L"UT4VoiceClient-GUI-Installer.exe", directory + L"\\UT4VoiceClient-Uninstaller.exe"}};
+	for (const auto& name : {L"voice_login.exe", L"Start-UT4Voice.ps1", L"client-release.json", L"client-release.p7s"})
+		files.emplace_back(name, directory + L"\\" + name);
+	const std::wstring suffix = L".voice-update-" + std::to_wstring(GetCurrentProcessId());
+	std::vector<bool> existed;
+	bool staged = true;
+	for (const auto& file : files) {
+		bool exists = GetFileAttributesW(file.second.c_str()) != INVALID_FILE_ATTRIBUTES;
+		existed.push_back(exists);
+		if (exists && !CopyFileW(file.second.c_str(), (file.second + suffix + L".bak").c_str(), TRUE)) {
+			staged = false;
+			break;
+		}
+		HANDLE output = CreateFileW((file.second + suffix).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+		if (output == INVALID_HANDLE_VALUE) { staged = false; break; }
+		const auto& bytes = payload.at(file.first);
+		DWORD written = 0;
+		bool saved = WriteFile(output, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr) && written == bytes.size();
+		CloseHandle(output);
+		if (!saved) { staged = false; break; }
+	}
+	bool updated = staged;
+	size_t applied = 0;
+	if (staged) {
+		for (const auto& file : files) {
+			if (!MoveFileExW((file.second + suffix).c_str(), file.second.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+				updated = false;
+				break;
+			}
+			++applied;
+		}
+	}
+	bool restored = true;
+	if (!updated) {
+		while (applied > 0) {
+			--applied;
+			const auto& destination = files[applied].second;
+			bool ok = existed[applied] ? MoveFileExW((destination + suffix + L".bak").c_str(),
+				destination.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE : DeleteFileW(destination.c_str()) != FALSE;
+			if (!ok) restored = false;
+		}
+		error = restored ? L"The update could not be installed. Close UT4 and retry; the previous installation was preserved." :
+			L"The update failed and could not be fully rolled back. Backup files remain beside the client files. Reinstall the client before playing.";
+	}
+	for (const auto& file : files) {
+		DeleteFileW((file.second + suffix).c_str());
+		if (restored) DeleteFileW((file.second + suffix + L".bak").c_str());
+	}
+	return updated;
+}
+
 void launch_account_setup(HWND window);
+bool start_account_setup_process(HANDLE* process_handle, std::wstring& error);
+
+bool run_account_setup_and_wait(std::wstring& error) {
+	HANDLE process = nullptr;
+	if (!start_account_setup_process(&process, error)) return false;
+	const DWORD wait_result = WaitForSingleObject(process, INFINITE);
+	DWORD exit_code = 1;
+	const bool completed = wait_result == WAIT_OBJECT_0 && GetExitCodeProcess(process, &exit_code);
+	CloseHandle(process);
+	if (!completed) {
+		error = L"Windows could not wait for voice account setup to complete.";
+		return false;
+	}
+	if (exit_code != 0 || !has_saved_voice_account()) {
+		error = L"The update was installed, but voice account setup was not completed. Use the 'UT4 Convergence Account Setup' desktop shortcut to try again.";
+		return false;
+	}
+	return true;
+}
 
 void install(HWND window) {
 	if (SendMessageW(g_accept_check, BM_GETCHECK, 0, 0) != BST_CHECKED) {
@@ -1025,12 +1133,46 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
 
 	int argument_count = 0;
 	LPWSTR* arguments = CommandLineToArgvW(GetCommandLineW(), &argument_count);
-	if (arguments && argument_count > 1 && std::wstring(arguments[1]) == L"--update") {
+	if (arguments && argument_count == 3 && std::wstring(arguments[1]) == L"--update") {
+		const std::wstring root = arguments[2];
+		int result = 1;
+		const int choice = MessageBoxW(nullptr,
+			L"A new version of UT4 Community Convergence Launcher is available.\n\n"
+			L"Click OK to install the update now.\n\n"
+			L"Click Cancel to skip the update. UT4 will be restored to its factory settings, the launcher shortcuts will be removed, and a standard Unreal Tournament 4 desktop shortcut will remain.",
+			L"UT4 Community Convergence Launcher - Update Required", MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON1);
+		if (choice == IDCANCEL) {
+			std::wstring revert_error;
+			if (revert_client_installation(root, revert_error)) {
+				result = 3;
+			} else {
+				show_error(nullptr, revert_error.c_str());
+			}
+		} else {
+			std::wstring error;
+			bool updated = apply_client_update(root, module_directory(), error);
+			result = updated ? 0 : 1;
+			if (!updated) {
+				show_error(nullptr, error.c_str());
+			} else {
+				std::wstring shortcut_error;
+				if (!create_client_shortcuts(root, shortcut_error)) {
+					show_error(nullptr, (L"The update was installed, but desktop shortcuts could not be updated. " + shortcut_error).c_str());
+					result = 1;
+				}
+				if (!has_saved_voice_account()) {
+					std::wstring setup_error;
+					if (!run_account_setup_and_wait(setup_error)) {
+						show_error(nullptr, setup_error.c_str());
+						result = 2;
+					}
+				}
+			}
+		}
 		LocalFree(arguments);
-		show_error(nullptr, L"Automatic updates are no longer supported. Use an official installer instead.");
 		CloseHandle(g_interactive_user_token);
 		CoUninitialize();
-		return 1;
+		return result;
 	}
 	if (arguments && argument_count == 3 && std::wstring(arguments[1]) == L"--revert") {
 		std::wstring error;
