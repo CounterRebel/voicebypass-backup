@@ -132,6 +132,26 @@ CMake must be on PATH, or its full path can be supplied with
 publisher signing certificate and private key. See `relay\README.txt` and
 `stub_sdk\README.txt` for individual commands.
 
+### Reproducible builds
+
+Anyone can build the two integration DLLs from this source and compare the
+resulting SHA-256 hashes against a release's signed manifest entry; no
+pre-built binary needs to be trusted. The build is plain CMake + MSVC with no
+packer, obfuscator, or post-link step, and the only external dependency
+(Opus 1.5.2) is fetched by CMake and checked against a pinned hash before use.
+
+The following toolchain is known to produce a working build and is a
+reasonable baseline to match for a bit-for-bit comparison:
+
+- Visual Studio 2026 (installer version `18.13.2`, `18.13.12514.329`), Desktop
+  development with C++ workload
+- Windows 10 SDK `10.0.26100.0`
+- CMake `4.3.1` (the copy bundled with Visual Studio is sufficient)
+
+Different compiler/SDK versions can still produce a correct, working DLL; they
+are just not guaranteed to produce byte-identical output. Record the toolchain
+versions used for any build whose hash is published in a signed manifest entry.
+
 To build the two-DLL ZIP for the community launcher integration, run:
 
 ```powershell
@@ -175,31 +195,19 @@ the SDK's loopback defaults are used. The standalone installer does not write
 persistent environment variables, but it still requires administrator access
 for its existing game-file installation and recovery path.
 
-## What still needs to be done
+## License
 
-1. **Real two-player live voice verification**
-   A live end-to-end launch (ticket renewal, relay connection, game start) has
-   been confirmed for a single client. A real two-player (or more) in-match
-   voice test — PTT, per-player mute, and room/team scoping between separate
-   accounts — is still outstanding.
-
-2. **Master-server/admin review**
-   Timiimit or another administrator of the UT4 master-server infrastructure
-   needs to review the project and decide whether a relay can run on suitable
-   reachable infrastructure. The relay is a separate process; it does not
-   need to be embedded in the master-server web application.
-
-3. **Wider multiplayer testing**
-   Test several players at once, different network types, firewall setups,
-   reconnects, key failures, channel changes, device selection, push-to-talk,
-   and long-running sessions.
+This project is licensed under the [Apache License, Version 2.0](LICENSE).
+The source is openly available in this repository: anyone can read it, build
+it themselves with the toolchain above, and verify the resulting DLLs against
+a signed manifest entry's published hashes. Vendored third-party code (e.g.
+`third_party/MinHook`) keeps its own licence; see the respective directory.
 
 ## Contributing and access
 
-The source is currently closed while the implementation is being stabilized.
-People who want to help test or improve the system should contact the project
-author directly on Discord. Access can be provided to collaborators on a
-case-by-case basis.
+Issues and pull requests are welcome. People who want to help test or improve
+the system, or who have questions about the relay/security model, can also
+reach the project author directly on Discord.
 
 ## Important note
 
