@@ -7,7 +7,7 @@ $root = Join-Path $env:ProgramFiles 'UT4VoiceServer'
 $data = Join-Path $env:ProgramData 'UT4VoiceServer'
 $hostName = '45-66-136-15.sslip.io'
 $tasks = @('UT4 Voice Relay', 'UT4 Voice Ticket Service', 'UT4 Voice Ticket Service TLS Proxy')
-foreach ($name in @('relay_server.exe', 'ticket_service.exe', 'Manage-VoiceBans.ps1')) {
+foreach ($name in @('relay_server.exe', 'ticket_service.exe', 'Manage-VoiceBans.ps1', 'Rotate-VoiceServerKeys.ps1')) {
 	if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot $name))) { throw "Missing bundled $name. Extract the complete ZIP first." }
 }
 New-Item -ItemType Directory -Path $root,$data -Force | Out-Null
@@ -32,7 +32,7 @@ foreach ($task in $tasks) {
 	if (Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue) { Stop-ScheduledTask -TaskName $task }
 }
 Start-Sleep -Seconds 2
-foreach ($name in @('relay_server.exe', 'ticket_service.exe', 'Manage-VoiceBans.ps1')) { Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $root $name) -Force }
+foreach ($name in @('relay_server.exe', 'ticket_service.exe', 'Manage-VoiceBans.ps1', 'Rotate-VoiceServerKeys.ps1')) { Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $root $name) -Force }
 $caddy = Join-Path $root 'caddy.exe'
 if (-not (Test-Path -LiteralPath $caddy)) {
 	$base = 'https://github.com/caddyserver/caddy/releases/download/v2.8.4'
@@ -76,6 +76,10 @@ if ($Mode -eq 'tls') {
 } else {
 	$env:VIVOX_RELAY_KEY = ([IO.File]::ReadAllText("$data\relay-key.txt")).Trim()
 	$env:VIVOX_TICKET_KEY = ([IO.File]::ReadAllText("$data\ticket-key.txt")).Trim()
+	$relayKeyPrevious = Join-Path $data 'relay-key-previous.txt'
+	$ticketKeyPrevious = Join-Path $data 'ticket-key-previous.txt'
+	if (Test-Path -LiteralPath $relayKeyPrevious) { $env:VIVOX_RELAY_KEY_PREVIOUS = ([IO.File]::ReadAllText($relayKeyPrevious)).Trim() }
+	if (Test-Path -LiteralPath $ticketKeyPrevious) { $env:VIVOX_TICKET_KEY_PREVIOUS = ([IO.File]::ReadAllText($ticketKeyPrevious)).Trim() }
 	if ($Mode -eq 'relay') {
 		$env:VIVOX_BAN_LIST = "$data\voice-bans.txt"
 		$process = Start-Process -FilePath "$root\relay_server.exe" -ArgumentList @('52020','0.0.0.0') -RedirectStandardOutput "$data\relay.log" -RedirectStandardError "$data\relay-error.log" -NoNewWindow -Wait -PassThru
@@ -127,3 +131,4 @@ Write-Host 'Relay and ticket service installed; trusted HTTPS verified. No key e
 Write-Host "Endpoint: https://$hostName/enroll"
 Write-Host "Logs: $data"
 Write-Host 'Now test TCP 52020 from the gaming PC and use the UPDATED UT4VoiceClient-GUI package.'
+Write-Host 'Run Rotate-VoiceServerKeys.ps1 periodically (or after a suspected leak) to rotate the relay and ticket keys without downtime.'

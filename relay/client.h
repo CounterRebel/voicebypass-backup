@@ -47,6 +47,7 @@ public:
 		if (host.empty()) { error = "host must not be empty"; return false; }
 		if (port == 0) { error = "port must be nonzero"; return false; }
 		psk_ = key;
+		if (!secure::derive_key_id(psk_, key_id_, error)) { SecureZeroMemory(psk_.data(), psk_.size()); return false; }
 		if (!secure::random_nonce(client_nonce_, error)) { SecureZeroMemory(psk_.data(), psk_.size()); return false; }
 		WSADATA data{};
 		int status = WSAStartup(MAKEWORD(2, 2), &data);
@@ -150,7 +151,7 @@ public:
 private:
 	bool begin_authentication(std::string& error) {
 		handshake_step_ = 1;
-		return enqueue_wire(secure::make_client_hello(client_nonce_), error);
+		return enqueue_wire(secure::make_client_hello(client_nonce_, key_id_), error);
 	}
 
 	bool enqueue_wire(const Frame& frame, std::string& error) {
@@ -229,6 +230,7 @@ private:
 	std::deque<Frame> received_;
 	std::size_t received_bytes_ = 0;
 	secure::Key psk_{};
+	secure::KeyId key_id_{};
 	secure::Nonce client_nonce_{};
 	secure::Nonce server_nonce_{};
 	secure::Channel channel_;

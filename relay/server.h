@@ -39,19 +39,35 @@ public:
 		if (started_) { error = "server already started"; return false; }
 		secure::Key key{};
 		if (!secure::load_key_from_environment(key, error)) return false;
+		secure::Key previous_key{};
+		bool has_previous_key = false;
+		if (!secure::load_previous_key_from_environment(previous_key, has_previous_key, error)) {
+			SecureZeroMemory(key.data(), key.size());
+			return false;
+		}
 		char ticket_text[65]{};
 		DWORD length = GetEnvironmentVariableA("VIVOX_TICKET_KEY", ticket_text, sizeof(ticket_text));
+		char previous_ticket_text[65]{};
+		DWORD previous_ticket_length = GetEnvironmentVariableA("VIVOX_TICKET_KEY_PREVIOUS", previous_ticket_text, sizeof(previous_ticket_text));
 		char ban_path[32768]{};
 		DWORD ban_length = GetEnvironmentVariableA("VIVOX_BAN_LIST", ban_path, sizeof(ban_path));
 		BanList bans;
 		if (ban_length >= sizeof(ban_path) || (ban_length != 0 && !load_ban_list(ban_path, bans, error))) {
 			if (ban_length >= sizeof(ban_path)) error = "VIVOX_BAN_LIST path is too long";
 			SecureZeroMemory(key.data(), key.size());
+			SecureZeroMemory(previous_key.data(), previous_key.size());
 			return false;
 		}
 		if (ban_length != 0 && length == 0) {
 			error = "VIVOX_BAN_LIST requires VIVOX_TICKET_KEY";
 			SecureZeroMemory(key.data(), key.size());
+			SecureZeroMemory(previous_key.data(), previous_key.size());
+			return false;
+		}
+		if (previous_ticket_length != 0 && length == 0) {
+			error = "VIVOX_TICKET_KEY_PREVIOUS requires VIVOX_TICKET_KEY";
+			SecureZeroMemory(key.data(), key.size());
+			SecureZeroMemory(previous_key.data(), previous_key.size());
 			return false;
 		}
 		if (length != 0) {
@@ -59,23 +75,54 @@ public:
 			if (length >= sizeof(ticket_text) || !secure::parse_key(std::string_view(ticket_text, length), ticket_key, error)) {
 				error = "invalid VIVOX_TICKET_KEY";
 				SecureZeroMemory(key.data(), key.size());
+				SecureZeroMemory(previous_key.data(), previous_key.size());
 				return false;
 			}
-			processor_ = protocol::Processor(ticket_key, &unix_time_now, std::move(bans));
+			if (previous_ticket_length != 0) {
+				secure::Key previous_ticket_key{};
+				if (previous_ticket_length >= sizeof(previous_ticket_text) ||
+					!secure::parse_key(std::string_view(previous_ticket_text, previous_ticket_length), previous_ticket_key, error)) {
+					error = "invalid VIVOX_TICKET_KEY_PREVIOUS";
+					SecureZeroMemory(key.data(), key.size());
+					SecureZeroMemory(previous_key.data(), previous_key.size());
+					SecureZeroMemory(ticket_key.data(), ticket_key.size());
+					return false;
+				}
+				processor_ = protocol::Processor(ticket_key, previous_ticket_key, &unix_time_now, std::move(bans));
+				SecureZeroMemory(previous_ticket_key.data(), previous_ticket_key.size());
+			} else {
+				processor_ = protocol::Processor(ticket_key, &unix_time_now, std::move(bans));
+			}
 			SecureZeroMemory(ticket_key.data(), ticket_key.size());
 			SecureZeroMemory(ticket_text, sizeof(ticket_text));
+			SecureZeroMemory(previous_ticket_text, sizeof(previous_ticket_text));
 		} else {
 			processor_ = protocol::Processor();
 		}
-		bool result = start(bindAddress, port, key, error);
+		bool result = start(bindAddress, port, key, has_previous_key ? &previous_key : nullptr, error);
 		SecureZeroMemory(key.data(), key.size());
+		SecureZeroMemory(previous_key.data(), previous_key.size());
 		return result;
 	}
 
 	bool start(const std::string& bindAddress, std::uint16_t port, const secure::Key& key, std::string& error) {
+		return start(bindAddress, port, key, nullptr, error);
+	}
+
+	bool start(const std::string& bindAddress, std::uint16_t port, const secure::Key& key,
+		const secure::Key* previousKey, std::string& error) {
 		if (started_) { error = "server already started"; return false; }
 		if (bindAddress.empty()) { error = "bind address must not be empty"; return false; }
-		psk_ = key;
+		current_key_ = key;
+		if (!secure::derive_key_id(current_key_, current_key_id_, error)) return false;
+		has_previous_key_ = previousKey != nullptr;
+		if (has_previous_key_) {
+			previous_key_ = *previousKey;
+			if (!secure::derive_key_id(previous_key_, previous_key_id_, error)) return false;
+		} else {
+			previous_key_ = secure::Key{};
+			previous_key_id_ = secure::KeyId{};
+		}
 		WSADATA data{};
 		int status = WSAStartup(MAKEWORD(2, 2), &data);
 		if (status != 0) { error = "WSAStartup failed: " + std::to_string(status); return false; }
@@ -164,7 +211,9 @@ public:
 			started_ = false;
 		}
 		port_ = 0;
-		SecureZeroMemory(psk_.data(), psk_.size());
+		SecureZeroMemory(current_key_.data(), current_key_.size());
+		SecureZeroMemory(previous_key_.data(), previous_key_.size());
+		has_previous_key_ = false;
 	}
 
 private:
@@ -179,6 +228,7 @@ private:
 		bool authenticated = false;
 		bool heartbeat_enabled = false;
 		int handshake_step = 0;
+		secure::Key psk{};
 		secure::Nonce client_nonce{};
 		secure::Nonce server_nonce{};
 		secure::Channel channel;
@@ -268,20 +318,31 @@ private:
 	bool handle_wire_frame(ClientId id, Client& client, const Frame& wire, std::string& error) {
 		if (!client.authenticated) {
 			if (client.handshake_step == 0) {
-				if (!secure::parse_client_hello(wire, client.client_nonce)) { error = "invalid client hello"; return false; }
+				secure::KeyId incoming_id{};
+				if (!secure::parse_client_hello(wire, client.client_nonce, incoming_id)) { error = "invalid client hello"; return false; }
+				if (incoming_id == current_key_id_) {
+					client.psk = current_key_;
+				} else if (has_previous_key_ && incoming_id == previous_key_id_) {
+					client.psk = previous_key_;
+				} else {
+					error = "unrecognized relay key";
+					return false;
+				}
 				if (!secure::random_nonce(client.server_nonce, error)) return false;
 				Frame hello;
-				if (!secure::make_server_hello(psk_, client.client_nonce, client.server_nonce, hello, error) ||
+				if (!secure::make_server_hello(client.psk, client.client_nonce, client.server_nonce, hello, error) ||
 					!enqueue_wire(client, hello)) { if (error.empty()) error = "client output queue is full"; return false; }
 				client.handshake_step = 1;
 				return true;
 			}
 			if (client.handshake_step == 1) {
-				if (!secure::verify_client_auth(psk_, client.client_nonce, client.server_nonce, wire, error)) return false;
-				if (!client.channel.initialize(psk_, client.client_nonce, client.server_nonce, false, error)) return false;
+				if (!secure::verify_client_auth(client.psk, client.client_nonce, client.server_nonce, wire, error)) return false;
+				if (!client.channel.initialize(client.psk, client.client_nonce, client.server_nonce, false, error)) return false;
 				Frame ready;
-				if (!secure::make_server_ready(psk_, client.client_nonce, client.server_nonce, ready, error) ||
-					!enqueue_wire(client, ready)) { if (error.empty()) error = "client output queue is full"; return false; }
+				bool ok = secure::make_server_ready(client.psk, client.client_nonce, client.server_nonce, ready, error) &&
+					enqueue_wire(client, ready);
+				SecureZeroMemory(client.psk.data(), client.psk.size());
+				if (!ok) { if (error.empty()) error = "client output queue is full"; return false; }
 				client.authenticated = true;
 				client.handshake_step = 2;
 				return true;
@@ -390,7 +451,11 @@ private:
 	ClientId next_id_ = 1;
 	std::map<ClientId, Client> clients_;
 	protocol::Processor processor_;
-	secure::Key psk_{};
+	secure::Key current_key_{};
+	secure::KeyId current_key_id_{};
+	secure::Key previous_key_{};
+	secure::KeyId previous_key_id_{};
+	bool has_previous_key_ = false;
 	std::function<std::uint64_t()> monotonic_clock_ = [] { return GetTickCount64(); };
 };
 

@@ -76,6 +76,22 @@ clients that do not send one have no idle timeout. Invalid heartbeats do not
 extend the deadline. Restrict the port with the host firewall. Server calls
 must be serialized.
 
+Key rotation without downtime: Server::start optionally accepts a previous
+transport key alongside the current one (the environment-loading overload
+reads it from VIVOX_RELAY_KEY_PREVIOUS, when set). client_hello now carries
+an 8-byte, non-secret key id (HMAC-SHA-256 of the key under a fixed label,
+truncated) so the server can select the matching key -- current or previous
+-- before it commits to its own handshake proof; a client holding either key
+authenticates normally, and an unrecognized key id is rejected before any
+cryptographic work is done on it. This changes the client_hello wire size, so
+both sides must be rebuilt together (same precedent as other handshake
+changes -- see ticket_service/README.txt). protocol::Processor similarly
+accepts an optional previous ticket-signing key (VIVOX_TICKET_KEY_PREVIOUS)
+and falls back to it when the current key fails verification; ticket
+verification is stateless so this needs no wire-format change. Operators
+rotate both keys with dist/UT4VoiceServer-Automatic/Rotate-VoiceServerKeys.ps1,
+which keeps the previous keys valid until a later -Finalize run.
+
 ticket.h defines a per-account authentication ticket that is independent of
 the shared transport key: a 57-byte structure of version, 16-byte account ID,
 8-byte big-endian expiry (Unix seconds), and a 32-byte HMAC-SHA-256 signature

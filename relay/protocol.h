@@ -67,6 +67,14 @@ public:
 		std::function<std::uint64_t()> clock = &unix_time_now, BanList bans = {})
 		: ticket_key_(ticket_key), clock_(std::move(clock)), auth_required_(true), bans_(std::move(bans)) {}
 
+	// Same as above, plus a previous ticket key accepted only for verifying
+	// tickets signed before a VIVOX_TICKET_KEY rotation. New tickets are always
+	// issued (by the separate ticket service) under the current key only.
+	Processor(const secure::Key& ticket_key, const secure::Key& previous_ticket_key,
+		std::function<std::uint64_t()> clock, BanList bans)
+		: ticket_key_(ticket_key), previous_ticket_key_(previous_ticket_key), has_previous_ticket_key_(true),
+		  clock_(std::move(clock)), auth_required_(true), bans_(std::move(bans)) {}
+
 	const AccountId* account_id(ClientId client) const {
 		auto it = authenticated_.find(client);
 		return it == authenticated_.end() ? nullptr : &it->second;
@@ -78,7 +86,10 @@ public:
 			if (!auth_required_) return acknowledge(client, frame.type, Status::unknown_command);
 			std::array<std::uint8_t, Ticket::account_id_size> account_id{};
 			std::string error;
-			if (!verify_ticket(ticket_key_, frame.payload, clock_(), account_id, error))
+			bool verified = verify_ticket(ticket_key_, frame.payload, clock_(), account_id, error);
+			if (!verified && has_previous_ticket_key_)
+				verified = verify_ticket(previous_ticket_key_, frame.payload, clock_(), account_id, error);
+			if (!verified)
 				return acknowledge(client, frame.type, Status::invalid_payload);
 			if (bans_.find(account_id) != bans_.end())
 				return acknowledge(client, frame.type, Status::unauthenticated);
@@ -235,6 +246,8 @@ private:
 	std::unordered_map<ClientId, std::uint8_t> colors_;
 	std::unordered_map<ClientId, std::string> names_;
 	secure::Key ticket_key_{};
+	secure::Key previous_ticket_key_{};
+	bool has_previous_ticket_key_ = false;
 	std::function<std::uint64_t()> clock_ = &unix_time_now;
 	bool auth_required_ = false;
 	BanList bans_;

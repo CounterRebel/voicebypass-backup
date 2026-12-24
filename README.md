@@ -195,11 +195,16 @@ for its existing game-file installation and recovery path.
    and long-running sessions.
 
 4. **Further support hardening**
-   Credential renewal is implemented. Still needed: safe protected-folder
-   install and restore, end-to-end testing, and a signed, published launcher
-   manifest entry for Convergence so the Add-ons tab can offer it to players.
-   Deeper diagnostics, recovery after relay failure, and a key rotation
-   procedure for `VIVOX_RELAY_KEY` are also needed.
+   Credential renewal is implemented. Zero-downtime key rotation is also
+   implemented: `Rotate-VoiceServerKeys.ps1` generates new `VIVOX_RELAY_KEY`
+   and `VIVOX_TICKET_KEY` values, keeps the previous pair accepted alongside
+   the new one (clients identify which key they hold via a public, non-secret
+   key id sent during the handshake, so connected and mid-reconnect players
+   are never dropped), and `-Finalize` retires the previous pair once every
+   player has reconnected. Still needed: safe protected-folder install and
+   restore, end-to-end testing, and a signed, published launcher manifest
+   entry for Convergence so the Add-ons tab can offer it to players. Deeper
+   diagnostics and recovery after relay failure are also needed.
 
 5. **Production decisions**
    Before public release, decide who operates the relay, how access is granted,

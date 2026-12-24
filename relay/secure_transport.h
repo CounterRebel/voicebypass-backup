@@ -83,6 +83,21 @@ inline bool load_key_from_environment(Key& key, std::string& error) {
 	return parse_key(std::string_view(value, length), key, error);
 }
 
+// Optional, for key rotation: a relay that still has recently-rotated-out
+// clients can accept one additional key alongside VIVOX_RELAY_KEY for a grace
+// period. Absent is not an error -- most deployments never set this.
+inline bool load_previous_key_from_environment(Key& key, bool& present, std::string& error) {
+	char value[65]{};
+	DWORD length = GetEnvironmentVariableA("VIVOX_RELAY_KEY_PREVIOUS", value, static_cast<DWORD>(sizeof(value)));
+	if (length == 0) { present = false; return true; }
+	if (length >= sizeof(value)) {
+		error = "VIVOX_RELAY_KEY_PREVIOUS is too long";
+		return false;
+	}
+	present = true;
+	return parse_key(std::string_view(value, length), key, error);
+}
+
 inline bool random_nonce(Nonce& nonce, std::string& error) {
 	NTSTATUS status = BCryptGenRandom(nullptr, nonce.data(), static_cast<ULONG>(nonce.size()), BCRYPT_USE_SYSTEM_PREFERRED_RNG);
 	if (status < 0) {
@@ -116,6 +131,20 @@ inline bool hmac_sha256(const Key& key, const std::vector<std::uint8_t>& data, K
 		error = "HMAC-SHA-256 failed: " + std::to_string(static_cast<unsigned long>(status));
 		return false;
 	}
+	return true;
+}
+
+// Public, non-secret tag identifying which relay key a client holds, so a
+// relay that is mid-rotation (current + previous key both valid) can pick the
+// matching key before committing to a handshake proof. Derived one-way from
+// the key itself; it never reveals the key.
+using KeyId = std::array<std::uint8_t, 8>;
+
+inline bool derive_key_id(const Key& key, KeyId& id, std::string& error) {
+	static const std::vector<std::uint8_t> label{'u', 't', '4', '-', 'r', 'e', 'l', 'a', 'y', '-', 'k', 'e', 'y', '-', 'i', 'd'};
+	Key mac{};
+	if (!hmac_sha256(key, label, mac, error)) return false;
+	std::copy_n(mac.begin(), id.size(), id.begin());
 	return true;
 }
 
@@ -352,18 +381,21 @@ private:
 	bool ready_ = false;
 };
 
-inline Frame make_client_hello(const Nonce& nonce) {
+inline Frame make_client_hello(const Nonce& nonce, const KeyId& key_id) {
 	Frame frame;
 	frame.type = client_hello;
-	frame.payload.reserve(1 + nonce.size());
+	frame.payload.reserve(1 + nonce.size() + key_id.size());
 	frame.payload.push_back(version);
 	frame.payload.insert(frame.payload.end(), nonce.begin(), nonce.end());
+	frame.payload.insert(frame.payload.end(), key_id.begin(), key_id.end());
 	return frame;
 }
 
-inline bool parse_client_hello(const Frame& frame, Nonce& nonce) {
-	if (frame.type != client_hello || frame.payload.size() != 1 + nonce.size() || frame.payload[0] != version) return false;
-	std::copy(frame.payload.begin() + 1, frame.payload.end(), nonce.begin());
+inline bool parse_client_hello(const Frame& frame, Nonce& nonce, KeyId& key_id) {
+	if (frame.type != client_hello || frame.payload.size() != 1 + nonce.size() + key_id.size() || frame.payload[0] != version)
+		return false;
+	std::copy(frame.payload.begin() + 1, frame.payload.begin() + 1 + nonce.size(), nonce.begin());
+	std::copy(frame.payload.begin() + 1 + nonce.size(), frame.payload.end(), key_id.begin());
 	return true;
 }
 
