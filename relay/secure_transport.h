@@ -381,6 +381,19 @@ private:
 	bool ready_ = false;
 };
 
+// Pre-rotation wire format (no key id). Still emitted by clients that have
+// not opted into key rotation, and still accepted by rotation-aware relays
+// (see parse_client_hello) so the two can be upgraded independently without
+// a synchronized cutover.
+inline Frame make_client_hello(const Nonce& nonce) {
+	Frame frame;
+	frame.type = client_hello;
+	frame.payload.reserve(1 + nonce.size());
+	frame.payload.push_back(version);
+	frame.payload.insert(frame.payload.end(), nonce.begin(), nonce.end());
+	return frame;
+}
+
 inline Frame make_client_hello(const Nonce& nonce, const KeyId& key_id) {
 	Frame frame;
 	frame.type = client_hello;
@@ -391,12 +404,26 @@ inline Frame make_client_hello(const Nonce& nonce, const KeyId& key_id) {
 	return frame;
 }
 
-inline bool parse_client_hello(const Frame& frame, Nonce& nonce, KeyId& key_id) {
-	if (frame.type != client_hello || frame.payload.size() != 1 + nonce.size() + key_id.size() || frame.payload[0] != version)
-		return false;
-	std::copy(frame.payload.begin() + 1, frame.payload.begin() + 1 + nonce.size(), nonce.begin());
-	std::copy(frame.payload.begin() + 1 + nonce.size(), frame.payload.end(), key_id.begin());
-	return true;
+// Accepts both the pre-rotation payload size (no key id) and the rotation-
+// aware payload size (with key id), so a relay can be upgraded ahead of its
+// clients -- or a client ahead of its relay -- without breaking the other
+// side mid-migration. has_key_id tells the caller which format was received;
+// key_id is left zero-filled when it was absent.
+inline bool parse_client_hello(const Frame& frame, Nonce& nonce, KeyId& key_id, bool& has_key_id) {
+	if (frame.type != client_hello || frame.payload.empty() || frame.payload[0] != version) return false;
+	if (frame.payload.size() == 1 + nonce.size()) {
+		std::copy(frame.payload.begin() + 1, frame.payload.end(), nonce.begin());
+		key_id.fill(0);
+		has_key_id = false;
+		return true;
+	}
+	if (frame.payload.size() == 1 + nonce.size() + key_id.size()) {
+		std::copy(frame.payload.begin() + 1, frame.payload.begin() + 1 + nonce.size(), nonce.begin());
+		std::copy(frame.payload.begin() + 1 + nonce.size(), frame.payload.end(), key_id.begin());
+		has_key_id = true;
+		return true;
+	}
+	return false;
 }
 
 inline bool make_server_hello(const Key& psk, const Nonce& client_nonce, const Nonce& server_nonce,

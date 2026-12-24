@@ -397,7 +397,9 @@ int main(int argc, char** argv) {
 		timeval timeout{2, 0};
 		mockOk = select(0, &reads, nullptr, nullptr, &timeout) > 0 &&
 			voice_relay::secure::parse_key(testKey, mockKey, error) && readWire(handshake);
-		if (mockOk && !voice_relay::secure::parse_client_hello(handshake, mockClientNonce)) {
+		voice_relay::secure::KeyId mockKeyId{};
+		bool mockHasKeyId = false;
+		if (mockOk && !voice_relay::secure::parse_client_hello(handshake, mockClientNonce, mockKeyId, mockHasKeyId)) {
 			std::fprintf(stderr, "mock handshake: expected client hello, got type=%u size=%zu\n",
 				static_cast<unsigned>(handshake.type), handshake.payload.size());
 			mockOk = false;

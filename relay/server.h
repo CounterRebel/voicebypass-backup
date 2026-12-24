@@ -319,8 +319,18 @@ private:
 		if (!client.authenticated) {
 			if (client.handshake_step == 0) {
 				secure::KeyId incoming_id{};
-				if (!secure::parse_client_hello(wire, client.client_nonce, incoming_id)) { error = "invalid client hello"; return false; }
-				if (incoming_id == current_key_id_) {
+				bool has_incoming_id = false;
+				if (!secure::parse_client_hello(wire, client.client_nonce, incoming_id, has_incoming_id)) {
+					error = "invalid client hello";
+					return false;
+				}
+				if (!has_incoming_id) {
+					// Pre-rotation client: it cannot name a key, so keep the
+					// old (pre-rotation) behavior of always trying the
+					// current key. This is what lets an unrotated client
+					// keep working against a rotation-aware relay.
+					client.psk = current_key_;
+				} else if (incoming_id == current_key_id_) {
 					client.psk = current_key_;
 				} else if (has_previous_key_ && incoming_id == previous_key_id_) {
 					client.psk = previous_key_;

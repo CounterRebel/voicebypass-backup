@@ -26,6 +26,13 @@ public:
 	Client& operator=(const Client&) = delete;
 	~Client() { close(); }
 
+	// Opt-in only: sends the rotation-aware client_hello (with a key id) so a
+	// rotation-aware relay can pick between its current and previous key.
+	// Defaults to off so this client keeps working, unmodified, against any
+	// relay that has not yet been redeployed with key-rotation support --
+	// both versions must be able to run side by side during a rollout.
+	void enable_key_rotation(bool enabled = true) { send_key_id_ = enabled; }
+
 	bool connect_loopback(std::uint16_t port, std::string& error) {
 		return connect("127.0.0.1", port, error);
 	}
@@ -151,7 +158,9 @@ public:
 private:
 	bool begin_authentication(std::string& error) {
 		handshake_step_ = 1;
-		return enqueue_wire(secure::make_client_hello(client_nonce_, key_id_), error);
+		Frame hello = send_key_id_ ? secure::make_client_hello(client_nonce_, key_id_)
+								   : secure::make_client_hello(client_nonce_);
+		return enqueue_wire(hello, error);
 	}
 
 	bool enqueue_wire(const Frame& frame, std::string& error) {
@@ -231,6 +240,7 @@ private:
 	std::size_t received_bytes_ = 0;
 	secure::Key psk_{};
 	secure::KeyId key_id_{};
+	bool send_key_id_ = false;
 	secure::Nonce client_nonce_{};
 	secure::Nonce server_nonce_{};
 	secure::Channel channel_;

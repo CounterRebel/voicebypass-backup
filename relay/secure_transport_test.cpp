@@ -103,5 +103,28 @@ int main() {
 	check(direction_sealed && !wrong_direction.open(direction_frame, opened, error),
 		"a frame cannot be opened with the opposite direction key");
 
+	// Regression coverage for the relay key-rotation handshake staying
+	// compatible both ways: a rotation-unaware peer (old client talking to a
+	// rotation-aware relay, or vice versa during a staged rollout) must keep
+	// working, so parse_client_hello has to accept both payload shapes.
+	secure::KeyId key_id{};
+	check(secure::derive_key_id(key, key_id, error), "key id derives from a PSK");
+
+	Frame legacy_hello = secure::make_client_hello(client_nonce);
+	secure::Nonce parsed_nonce{};
+	secure::KeyId parsed_key_id{};
+	bool has_key_id = true;
+	check(secure::parse_client_hello(legacy_hello, parsed_nonce, parsed_key_id, has_key_id) &&
+		parsed_nonce == client_nonce && !has_key_id,
+		"pre-rotation client_hello (no key id) is accepted and flagged as such");
+
+	Frame rotation_hello = secure::make_client_hello(client_nonce, key_id);
+	parsed_nonce = secure::Nonce{};
+	parsed_key_id = secure::KeyId{};
+	has_key_id = false;
+	check(secure::parse_client_hello(rotation_hello, parsed_nonce, parsed_key_id, has_key_id) &&
+		parsed_nonce == client_nonce && has_key_id && parsed_key_id == key_id,
+		"rotation-aware client_hello (with key id) round-trips its key id");
+
 	return failures ? 1 : 0;
 }
