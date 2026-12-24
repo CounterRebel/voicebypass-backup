@@ -194,11 +194,6 @@ for its existing game-file installation and recovery path.
    reconnects, key failures, channel changes, device selection, push-to-talk,
    and long-running sessions.
 
-4. **Production decisions**
-   Before public release, decide who operates the relay, how access is granted,
-   how abuse is handled, and whether the project remains closed or opens
-   selected components.
-
 ## Contributing and access
 
 The source is currently closed while the implementation is being stabilized.
