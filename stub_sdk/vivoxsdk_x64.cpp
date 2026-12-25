@@ -1740,6 +1740,14 @@ int vx_initialize3(const void* config, std::size_t size) {
 		static_cast<unsigned long long>(g_generation));
 	guard.unlock();
 #if STUB_REAL_AUDIO
+	// Spectators can enter tracking mode without a session-add callback. Seed
+	// the open-mic startup-mute guard here so their first mute sync cannot
+	// permanently suppress capture before subtype 8 is ever observed.
+	g_ignore_initial_open_mic_sync = forceOpenMicEnabled();
+	if (g_ignore_initial_open_mic_sync) {
+		g_audio_bridge.set_muted(false);
+		stubTracef("audio-bridge: initialized open-mic startup guard");
+	}
 	g_audio_bridge.start_tracking(relay_config.host, relay_config.port);
 #endif
 	return 0;
