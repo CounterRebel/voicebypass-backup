@@ -53,24 +53,55 @@ An experimental in-process verified-routing path and bounded, expiring roster
 state exist for integration testing. The verified_wire_test uses two serialized
 loopback listeners with separate synthetic player and observer keys. It tests
 that an authenticated observer snapshot enables teammate audio and that observer
-disconnect revokes routing, including a partially sent frame. Normal server
-builds do not enable this path. The observer_snapshot_test exercises a bounded
-snapshot decoder. The observer_transport_test exercises authenticated transport
-and invalidation. The test listener challenges the observer with a new random
-token per snapshot.
+disconnect revokes routing, including a partially sent frame. The observer_snapshot_test
+exercises a bounded snapshot decoder. The observer_transport_test exercises
+authenticated transport and invalidation. The test listener challenges the
+observer with a new random token per snapshot.
 Responses must fit the 1200-byte application payload, including the 32-byte
 token: maximum members are floor((1200 - 32 - 3 - room length) / 17), subject
 to the 128-member roster limit. Expiration starts at challenge issuance, not
 receipt; responses at or beyond the deadline, duplicates, and mismatched
 responses invalidate the roster. The standalone decoder accepts up to the full
 1200-byte payload.
-This listener exists only in test builds: production observer ingestion, trusted
-server/match binding, and integration with the diagnostic probe are absent. The
-challenge requires a trusted observer that samples after receiving it; it cannot
-prove that replicated game state is fresh or authentic. Test-only handshake and
-response deadlines close stalled connections. The listener remains unsuitable
-for production. Only trusted, independently validated observer data may be
-passed to this API; ordinary client reports cannot establish team membership.
+
+Production builds can enable the same wire protocol on a second, dedicated
+listener. Setting VIVOX_OBSERVER_PORT (and the required VIVOX_TICKET_KEY and
+VIVOX_OBSERVER_ACCOUNT_ID) starts an additional TCP listener, separate from the
+main player listener, bound by default to 127.0.0.1 (override with
+VIVOX_OBSERVER_BIND_ADDRESS). Team-bearing audio is fail-closed
+(`team_unverified`) the moment the relay starts and stays that way until the one
+observer connection that this listener accepts presents a signed ticket whose
+account ID matches VIVOX_OBSERVER_ACCOUNT_ID. The transport pre-shared key is
+the same VIVOX_RELAY_KEY shared with players, so the ticket+account check is the
+only thing that stops any ordinary player from posing as the observer; keeping
+the listener on loopback is the first line of defense. Ordinary players connect
+and play normally throughout, whether or not an observer is attached: this
+listener never blocks or competes with player connections, and a missing or
+disconnected observer only ever removes team-voice authorization, never a
+player's connection.
+Once ticket-verified, the observer is challenged exactly like the test path
+above, and its snapshot is the only source of team color used to route
+team-bearing audio; a client's own declared color in its audio frame is never
+trusted for routing once an observer is attached, and reverts to fail-closed
+instantly if the observer disconnects or a snapshot goes stale (see the 2-second
+freshness window below). The observer_production_test exercises this full
+production path end to end, including impostor-ticket rejection and continued
+player connectivity while an observer attaches and detaches.
+Production integration and match/server binding are the deployer's
+responsibility: this relay has no way to independently prove that whatever
+process connects as the observer is actually reporting the real, current match
+roster. In practice "authoritative" means an operator-controlled trusted
+process that the relay operator runs and trusts, not a verified connection to
+an official UT4 game server (no such server-side authority source exists for
+this unofficial, closed-source addon).
+Outside of VIVOX_OBSERVER_PORT, the legacy single-listener test mode (one
+connection total, observer or player, never both) still exists only in test
+builds and remains unsuitable for production on its own. In both modes, the
+challenge requires a trusted observer that samples after receiving it; it
+cannot prove that replicated game state is fresh or authentic, so only trusted,
+independently validated observer data may be passed to this API — ordinary
+client reports cannot establish team membership.
+
 Experimental audio routing requires unexpired tickets for both peers; it relies on a correct
 system clock, and a ticket found expired cannot be revived without renewal.
 Roster expiry or a backward monotonic clock invalidates that snapshot; a new

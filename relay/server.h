@@ -5,13 +5,13 @@
 #include <ws2tcpip.h>
 #include "protocol.h"
 #include "secure_transport.h"
-#ifdef VOICE_RELAY_TESTING
 #include "observer_snapshot.h"
-#endif
 #include <array>
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <memory>
 #include <string>
@@ -25,9 +25,7 @@ public:
 	static constexpr std::size_t max_connections = FD_SETSIZE - 1;
 	static constexpr std::size_t max_pending_bytes = 32768;
 	static constexpr std::uint64_t heartbeat_timeout_ms = 90000;
-#ifdef VOICE_RELAY_TESTING
 	static constexpr std::uint64_t observer_handshake_timeout_ms = 5000;
-#endif
 	Server() = default;
 	explicit Server(std::function<std::uint64_t()> monotonic_clock) : monotonic_clock_(std::move(monotonic_clock)) {}
 	Server(const Server&) = delete;
@@ -77,6 +75,49 @@ public:
 			SecureZeroMemory(previous_key.data(), previous_key.size());
 			return false;
 		}
+		char observer_port_text[16]{};
+		DWORD observer_port_length = GetEnvironmentVariableA("VIVOX_OBSERVER_PORT", observer_port_text, sizeof(observer_port_text));
+		char observer_account_text[64]{};
+		DWORD observer_account_length = GetEnvironmentVariableA("VIVOX_OBSERVER_ACCOUNT_ID", observer_account_text, sizeof(observer_account_text));
+		char observer_bind_text[256]{};
+		DWORD observer_bind_length = GetEnvironmentVariableA("VIVOX_OBSERVER_BIND_ADDRESS", observer_bind_text, sizeof(observer_bind_text));
+		if (observer_port_length >= sizeof(observer_port_text) || observer_bind_length >= sizeof(observer_bind_text)) {
+			error = observer_port_length >= sizeof(observer_port_text) ?
+				"VIVOX_OBSERVER_PORT is too long" : "VIVOX_OBSERVER_BIND_ADDRESS is too long";
+			SecureZeroMemory(key.data(), key.size());
+			SecureZeroMemory(previous_key.data(), previous_key.size());
+			return false;
+		}
+		unsigned long observer_port_value = 0;
+		AccountId observer_account_id{};
+		if (observer_port_length != 0) {
+			char* end = nullptr;
+			errno = 0;
+			observer_port_value = std::strtoul(observer_port_text, &end, 10);
+			if (errno != 0 || end == observer_port_text || *end != '\0' || observer_port_value > 65535) {
+				error = "invalid VIVOX_OBSERVER_PORT";
+				SecureZeroMemory(key.data(), key.size());
+				SecureZeroMemory(previous_key.data(), previous_key.size());
+				return false;
+			}
+			if (length == 0) {
+				error = "VIVOX_OBSERVER_PORT requires VIVOX_TICKET_KEY";
+				SecureZeroMemory(key.data(), key.size());
+				SecureZeroMemory(previous_key.data(), previous_key.size());
+				return false;
+			}
+			if (observer_account_length != 32 ||
+				!ticket_service::hex_decode(std::string_view(observer_account_text, observer_account_length),
+					observer_account_id.data(), observer_account_id.size())) {
+				error = "VIVOX_OBSERVER_PORT requires a 32 hex character VIVOX_OBSERVER_ACCOUNT_ID";
+				SecureZeroMemory(key.data(), key.size());
+				SecureZeroMemory(previous_key.data(), previous_key.size());
+				return false;
+			}
+		}
+		secure::Key observer_ticket_key{};
+		secure::Key observer_ticket_key_previous{};
+		bool has_observer_ticket_key_previous = false;
 		if (length != 0) {
 			secure::Key ticket_key{};
 			if (length >= sizeof(ticket_text) || !secure::parse_key(std::string_view(ticket_text, length), ticket_key, error)) {
@@ -96,22 +137,43 @@ public:
 					return false;
 				}
 				processor_ = protocol::Processor(ticket_key, previous_ticket_key, &unix_time_now, std::move(bans));
+				if (observer_port_length != 0) {
+					observer_ticket_key_previous = previous_ticket_key;
+					has_observer_ticket_key_previous = true;
+				}
 				SecureZeroMemory(previous_ticket_key.data(), previous_ticket_key.size());
 			} else {
 				processor_ = protocol::Processor(ticket_key, &unix_time_now, std::move(bans));
 			}
+			if (observer_port_length != 0) observer_ticket_key = ticket_key;
 			SecureZeroMemory(ticket_key.data(), ticket_key.size());
 			SecureZeroMemory(ticket_text, sizeof(ticket_text));
 			SecureZeroMemory(previous_ticket_text, sizeof(previous_ticket_text));
 		} else {
 			processor_ = protocol::Processor();
 		}
-		// The production entry point has no trusted game-state source yet. Never
-		// let its client payloads become a team authorization boundary.
+		// Client-declared team color is never an authorization boundary. Team
+		// audio stays rejected until a trusted observer attaches a roster below.
 		processor_.require_verified_team_routing();
+		if (observer_port_length != 0) {
+			observer_identity_required_ = true;
+			observer_account_id_ = observer_account_id;
+			observer_ticket_key_ = observer_ticket_key;
+			observer_ticket_key_previous_ = observer_ticket_key_previous;
+			has_observer_ticket_key_previous_ = has_observer_ticket_key_previous;
+			observer_roster_ = &production_observer_roster_;
+			processor_.enable_verified_team_routing(production_observer_roster_, monotonic_clock_);
+		}
 		bool result = start(bindAddress, port, key, has_previous_key ? &previous_key : nullptr, error);
+		if (result && observer_port_length != 0) {
+			const std::string observerBind = observer_bind_length != 0 ?
+				std::string(observer_bind_text, observer_bind_length) : std::string("127.0.0.1");
+			result = start_observer_listener(observerBind, static_cast<std::uint16_t>(observer_port_value), error);
+		}
 		SecureZeroMemory(key.data(), key.size());
 		SecureZeroMemory(previous_key.data(), previous_key.size());
+		SecureZeroMemory(observer_ticket_key.data(), observer_ticket_key.size());
+		SecureZeroMemory(observer_ticket_key_previous.data(), observer_ticket_key_previous.size());
 		return result;
 	}
 
@@ -162,6 +224,7 @@ public:
 	}
 
 	std::uint16_t port() const { return port_; }
+	std::uint16_t observer_port() const { return observer_port_; }
 	std::size_t connection_count() const { return clients_.size(); }
 
 #ifdef VOICE_RELAY_TESTING
@@ -195,6 +258,7 @@ public:
 		FD_ZERO(&reads);
 		FD_ZERO(&writes);
 		FD_SET(listener_, &reads);
+		if (observer_listener_ != INVALID_SOCKET) FD_SET(observer_listener_, &reads);
 		const std::uint64_t before_select = monotonic_clock_();
 		for (const auto& pair : clients_) {
 			const Client& client = pair.second;
@@ -205,16 +269,15 @@ public:
 				const std::uint64_t remaining = elapsed >= heartbeat_timeout_ms ? 0 : heartbeat_timeout_ms - elapsed;
 				if (remaining < static_cast<std::uint64_t>(timeout_ms)) timeout_ms = static_cast<long>(remaining);
 			}
-#ifdef VOICE_RELAY_TESTING
-			if (observer_roster_) {
-				const std::uint64_t started = client.authenticated ? client.observer_challenge_at_ms : client.observer_accepted_at_ms;
-				const std::uint64_t limit = client.authenticated ? VerifiedRoster::max_age_ms : observer_handshake_timeout_ms;
-				const std::uint64_t elapsed = before_select < started ? limit : before_select - started;
-				const std::uint64_t remaining = elapsed >= limit ? 0 : limit - elapsed;
-				if (remaining < static_cast<std::uint64_t>(timeout_ms)) timeout_ms = static_cast<long>(remaining);
-			}
-#endif
-		}
+	if (observer_roster_ && client.is_observer) {
+		const bool challenging = client.authenticated && (client.ticket_verified || !observer_identity_required_);
+		const std::uint64_t started = challenging ? client.observer_challenge_at_ms : client.observer_accepted_at_ms;
+		const std::uint64_t limit = challenging ? VerifiedRoster::max_age_ms : observer_handshake_timeout_ms;
+		const std::uint64_t elapsed = before_select < started ? limit : before_select - started;
+		const std::uint64_t remaining = elapsed >= limit ? 0 : limit - elapsed;
+		if (remaining < static_cast<std::uint64_t>(timeout_ms)) timeout_ms = static_cast<long>(remaining);
+	}
+}
 		timeval timeout{timeout_ms / 1000, (timeout_ms % 1000) * 1000};
 		int selected = select(0, &reads, &writes, nullptr, &timeout);
 		if (selected == SOCKET_ERROR) { error = "select failed: " + std::to_string(WSAGetLastError()); return false; }
@@ -222,16 +285,15 @@ public:
 		// Process only sockets included in the fd_sets; newly accepted peers wait for the next tick.
 		for (auto& pair : clients_) {
 			Client& client = pair.second;
-#ifdef VOICE_RELAY_TESTING
-			if (observer_roster_) {
-				const std::uint64_t started = client.authenticated ? client.observer_challenge_at_ms : client.observer_accepted_at_ms;
-				const std::uint64_t limit = client.authenticated ? VerifiedRoster::max_age_ms : observer_handshake_timeout_ms;
-				if (now < started || now - started >= limit) {
-					std::fprintf(stderr, "relay: test observer timed out or clock moved backward\n");
-					client.closing = true;
-				}
-			}
-#endif
+if (observer_roster_ && client.is_observer) {
+	const bool challenging = client.authenticated && (client.ticket_verified || !observer_identity_required_);
+	const std::uint64_t started = challenging ? client.observer_challenge_at_ms : client.observer_accepted_at_ms;
+	const std::uint64_t limit = challenging ? VerifiedRoster::max_age_ms : observer_handshake_timeout_ms;
+	if (now < started || now - started >= limit) {
+		std::fprintf(stderr, "relay: observer timed out or clock moved backward\n");
+		client.closing = true;
+	}
+}
 			if (client.heartbeat_enabled && now - client.last_heartbeat_ms >= heartbeat_timeout_ms) {
 				std::fprintf(stderr, "relay: heartbeat timed out for client id=%llu\n",
 					static_cast<unsigned long long>(pair.first));
@@ -253,6 +315,7 @@ public:
 			}
 		} while (removed);
 		if (FD_ISSET(listener_, &reads) && !accept_one(error)) return false;
+		if (observer_listener_ != INVALID_SOCKET && FD_ISSET(observer_listener_, &reads) && !accept_observer_one(error)) return false;
 		return true;
 	}
 
@@ -268,9 +331,13 @@ public:
 		SecureZeroMemory(current_key_.data(), current_key_.size());
 		SecureZeroMemory(previous_key_.data(), previous_key_.size());
 		has_previous_key_ = false;
-#ifdef VOICE_RELAY_TESTING
+		if (observer_listener_ != INVALID_SOCKET) { close_socket(observer_listener_); observer_listener_ = INVALID_SOCKET; }
+		observer_port_ = 0;
+		SecureZeroMemory(observer_ticket_key_.data(), observer_ticket_key_.size());
+		SecureZeroMemory(observer_ticket_key_previous_.data(), observer_ticket_key_previous_.size());
 		observer_roster_ = nullptr;
-#endif
+		observer_identity_required_ = false;
+		observer_slot_taken_ = false;
 	}
 
 private:
@@ -290,11 +357,11 @@ private:
 		secure::Nonce client_nonce{};
 		secure::Nonce server_nonce{};
 		secure::Channel channel;
-#ifdef VOICE_RELAY_TESTING
+		bool is_observer = false;
+		bool ticket_verified = false;
 		std::unique_ptr<ObserverChallenge> observer_challenge;
 		std::uint64_t observer_accepted_at_ms = 0;
 		std::uint64_t observer_challenge_at_ms = 0;
-#endif
 	};
 
 	static std::string local_timestamp() {
@@ -328,11 +395,8 @@ private:
 			error = "accept failed: " + std::to_string(code);
 			return false;
 		}
-		if (clients_.size() >= max_connections || next_id_ == 0
-#ifdef VOICE_RELAY_TESTING
-			|| (observer_roster_ && !clients_.empty())
-#endif
-			) {
+		if (clients_.size() >= max_connections || next_id_ == 0 ||
+			(observer_roster_ && !observer_identity_required_ && !clients_.empty())) {
 			std::fprintf(stderr, "relay: connection refused: capacity or ID exhaustion\n");
 			close_socket(socket_handle);
 			return true;
@@ -346,9 +410,65 @@ private:
 		const ClientId id = next_id_++;
 		auto inserted = clients_.try_emplace(id);
 		inserted.first->second.socket = socket_handle;
-#ifdef VOICE_RELAY_TESTING
-		if (observer_roster_) inserted.first->second.observer_accepted_at_ms = monotonic_clock_();
-#endif
+		// Only the legacy single-listener test mode ever marks a player-listener
+		// connection as the observer; production observers connect separately.
+		if (observer_roster_ && !observer_identity_required_) {
+			inserted.first->second.is_observer = true;
+			inserted.first->second.observer_accepted_at_ms = monotonic_clock_();
+		}
+		return true;
+	}
+
+	bool start_observer_listener(const std::string& bindAddress, std::uint16_t port, std::string& error) {
+		observer_listener_ = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+		if (observer_listener_ == INVALID_SOCKET) return start_error(error, "observer socket");
+		BOOL exclusive = TRUE;
+		if (setsockopt(observer_listener_, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
+			reinterpret_cast<const char*>(&exclusive), sizeof(exclusive)) == SOCKET_ERROR)
+			return start_error(error, "observer setsockopt");
+		sockaddr_in address{};
+		address.sin_family = AF_INET;
+		address.sin_port = htons(port);
+		if (InetPtonA(AF_INET, bindAddress.c_str(), &address.sin_addr) != 1)
+			return start_error(error, "invalid observer IPv4 bind address");
+		if (bind(observer_listener_, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == SOCKET_ERROR)
+			return start_error(error, "observer bind");
+		// Only one observer is ever meaningful at a time; refuse additional pending connects outright.
+		if (listen(observer_listener_, 1) == SOCKET_ERROR) return start_error(error, "observer listen");
+		u_long nonblocking = 1;
+		if (ioctlsocket(observer_listener_, FIONBIO, &nonblocking) == SOCKET_ERROR) return start_error(error, "observer ioctlsocket");
+		int length = sizeof(address);
+		if (getsockname(observer_listener_, reinterpret_cast<sockaddr*>(&address), &length) == SOCKET_ERROR)
+			return start_error(error, "observer getsockname");
+		observer_port_ = ntohs(address.sin_port);
+		return true;
+	}
+
+	bool accept_observer_one(std::string& error) {
+		SOCKET socket_handle = accept(observer_listener_, nullptr, nullptr);
+		if (socket_handle == INVALID_SOCKET) {
+			int code = WSAGetLastError();
+			if (code == WSAEWOULDBLOCK) return true;
+			error = "observer accept failed: " + std::to_string(code);
+			return false;
+		}
+		if (clients_.size() >= max_connections || next_id_ == 0 || observer_slot_taken_) {
+			std::fprintf(stderr, "relay: observer connection refused: capacity or slot occupied\n");
+			close_socket(socket_handle);
+			return true;
+		}
+		u_long nonblocking = 1;
+		if (ioctlsocket(socket_handle, FIONBIO, &nonblocking) == SOCKET_ERROR) {
+			std::fprintf(stderr, "relay: setting observer nonblocking failed: %d\n", WSAGetLastError());
+			close_socket(socket_handle);
+			return true;
+		}
+		const ClientId id = next_id_++;
+		auto inserted = clients_.try_emplace(id);
+		inserted.first->second.socket = socket_handle;
+		inserted.first->second.is_observer = true;
+		inserted.first->second.observer_accepted_at_ms = monotonic_clock_();
+		observer_slot_taken_ = true;
 		return true;
 	}
 
@@ -399,24 +519,35 @@ private:
 		return true;
 	}
 
-	#ifdef VOICE_RELAY_TESTING
-		bool issue_observer_challenge(Client& client, std::string& error) {
-			ObserverChallenge::Token token{};
-			if (!secure::random_nonce(token, error)) return false;
-			client.observer_challenge_at_ms = monotonic_clock_();
-			if (!client.observer_challenge->begin(token, client.observer_challenge_at_ms)) {
-				error = "observer challenge clock moved backward";
-				return false;
-			}
-			Frame challenge{0x11, std::vector<std::uint8_t>(token.begin(), token.end())};
-			Frame envelope;
-			if (!client.channel.seal(challenge, envelope, error) || !enqueue_wire(client, envelope)) {
-				if (error.empty()) error = "observer challenge output queue is full";
-				return false;
-			}
-			return true;
+	bool issue_observer_challenge(Client& client, std::string& error) {
+		ObserverChallenge::Token token{};
+		if (!secure::random_nonce(token, error)) return false;
+		client.observer_challenge_at_ms = monotonic_clock_();
+		if (!client.observer_challenge->begin(token, client.observer_challenge_at_ms)) {
+			error = "observer challenge clock moved backward";
+			return false;
 		}
-	#endif
+		Frame challenge{0x11, std::vector<std::uint8_t>(token.begin(), token.end())};
+		Frame envelope;
+		if (!client.channel.seal(challenge, envelope, error) || !enqueue_wire(client, envelope)) {
+			if (error.empty()) error = "observer challenge output queue is full";
+			return false;
+		}
+		return true;
+	}
+
+	bool verify_observer_ticket(const std::vector<std::uint8_t>& encoded, std::string& error) {
+		AccountId account{};
+		std::string ticket_error;
+		bool verified = verify_ticket(observer_ticket_key_, encoded, unix_time_now(), account, ticket_error);
+		if (!verified && has_observer_ticket_key_previous_)
+			verified = verify_ticket(observer_ticket_key_previous_, encoded, unix_time_now(), account, ticket_error);
+		if (!verified || account != observer_account_id_) {
+			error = "observer ticket rejected";
+			return false;
+		}
+		return true;
+	}
 
 		bool handle_wire_frame(ClientId id, Client& client, const Frame& wire, std::string& error) {
 			if (!client.authenticated) {
@@ -456,39 +587,45 @@ private:
 					enqueue_wire(client, ready);
 				SecureZeroMemory(client.psk.data(), client.psk.size());
 				if (!ok) { if (error.empty()) error = "client output queue is full"; return false; }
-				client.authenticated = true;
-				client.handshake_step = 2;
-#ifdef VOICE_RELAY_TESTING
-				if (observer_roster_) {
-					client.observer_challenge = std::make_unique<ObserverChallenge>(*observer_roster_);
+						client.authenticated = true;
+						client.handshake_step = 2;
+						if (observer_roster_ && client.is_observer) {
+							if (observer_identity_required_) return true; // production observer must present its ticket first
+							client.observer_challenge = std::make_unique<ObserverChallenge>(*observer_roster_);
+							return issue_observer_challenge(client, error);
+						}
+						return true;
+					}
+					error = "unexpected client authentication state";
+					return false;
+				}
+				Frame frame;
+				if (!client.channel.open(wire, frame, error)) return false;
+				if (observer_roster_ && client.is_observer) {
+					if (observer_identity_required_ && !client.ticket_verified) {
+						if (frame.type != protocol::auth_ticket || !verify_observer_ticket(frame.payload, error)) {
+							if (error.empty()) error = "observer must present a valid ticket";
+							return false;
+						}
+						client.ticket_verified = true;
+						client.observer_challenge = std::make_unique<ObserverChallenge>(*observer_roster_);
+						return issue_observer_challenge(client, error);
+					}
+					ObserverChallenge::Token token{};
+					if (frame.type != 0x10 || frame.payload.size() < token.size()) {
+						client.observer_challenge->disconnected();
+						error = "invalid observer snapshot";
+						return false;
+					}
+					std::copy_n(frame.payload.begin(), token.size(), token.begin());
+					std::vector<std::uint8_t> payload(frame.payload.begin() + token.size(), frame.payload.end());
+					if (!client.observer_challenge->apply(token, payload, monotonic_clock_())) {
+						error = "invalid or stale observer snapshot";
+						return false;
+					}
 					return issue_observer_challenge(client, error);
 				}
-#endif
-				return true;
-			}
-			error = "unexpected client authentication state";
-			return false;
-		}
-		Frame frame;
-		if (!client.channel.open(wire, frame, error)) return false;
-#ifdef VOICE_RELAY_TESTING
-		if (observer_roster_) {
-			ObserverChallenge::Token token{};
-			if (frame.type != 0x10 || frame.payload.size() < token.size()) {
-				client.observer_challenge->disconnected();
-				error = "invalid test observer snapshot";
-				return false;
-			}
-			std::copy_n(frame.payload.begin(), token.size(), token.begin());
-			std::vector<std::uint8_t> payload(frame.payload.begin() + token.size(), frame.payload.end());
-			if (!client.observer_challenge->apply(token, payload, monotonic_clock_())) {
-				error = "invalid or stale test observer snapshot";
-				return false;
-			}
-			return issue_observer_challenge(client, error);
-		}
-#endif
-		auto outcome = processor_.process(id, frame);
+				auto outcome = processor_.process(id, frame);
 		if (frame.type == protocol::auth_ticket && outcome.status == protocol::Status::unauthenticated) {
 			error = "banned account rejected";
 			return false;
@@ -578,9 +715,10 @@ private:
 	}
 
 	void remove(ClientId id, Client& client, bool notify) {
-#ifdef VOICE_RELAY_TESTING
-		if (observer_roster_ && client.authenticated) ObserverSnapshot(*observer_roster_).disconnected();
-#endif
+		if (observer_roster_ && client.is_observer && client.authenticated) {
+			ObserverSnapshot(*observer_roster_).disconnected();
+			observer_slot_taken_ = false;
+		}
 		protocol::Outcome outcome = processor_.disconnect(id);
 		if (outcome.status != protocol::Status::ok && outcome.status != protocol::Status::not_joined)
 			std::fprintf(stderr, "relay: unexpected disconnect result\n");
@@ -606,8 +744,17 @@ private:
 	std::function<std::uint64_t()> monotonic_clock_ = [] { return GetTickCount64(); };
 #ifdef VOICE_RELAY_TESTING
 	std::size_t test_send_limit_ = 0;
-	VerifiedRoster* observer_roster_ = nullptr;
 #endif
+	VerifiedRoster* observer_roster_ = nullptr;
+	VerifiedRoster production_observer_roster_;
+	SOCKET observer_listener_ = INVALID_SOCKET;
+	std::uint16_t observer_port_ = 0;
+	bool observer_identity_required_ = false;
+	bool observer_slot_taken_ = false;
+	AccountId observer_account_id_{};
+	secure::Key observer_ticket_key_{};
+	secure::Key observer_ticket_key_previous_{};
+	bool has_observer_ticket_key_previous_ = false;
 };
 
 } // namespace voice_relay
