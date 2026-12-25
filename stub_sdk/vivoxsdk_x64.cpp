@@ -53,19 +53,17 @@ public:
 private:
 	CRITICAL_SECTION cs_;
 };
-// Temporary diagnostic tracing for the live-menu-hang investigation: emits a
-// timestamped, thread-tagged line per call to %TEMP%\\vivox_stub_trace.log
-// whenever VIVOX_STUB_TRACE=1 is set in the host process's environment, so a
-// guarded live run can be correlated against UnrealTournament.log without
-// attaching a debugger. No-op (single GetEnvironmentVariableA call) when the
-// variable is unset; safe to leave compiled in.
+// Diagnostic tracing: emits a timestamped, thread-tagged line per call to
+// %TEMP%\\vivox_stub_trace.log so a live run can be correlated against
+// UnrealTournament.log without attaching a debugger. Previously opt-in via
+// VIVOX_STUB_TRACE=1, but that requires the variable to survive an entire
+// launcher -> voice_login.exe -> UE4-Win64-Shipping.exe process chain, which
+// is an easy, silent way to end up completely blind during a live
+// investigation (no trace file at all, indistinguishable from "nothing
+// happened"). Always on now; each write is a single buffered append guarded
+// by its own lock, so the cost of leaving this enabled is negligible.
 bool traceEnabled() {
-	static int cached = -1;
-	if (cached < 0) {
-		char value[8]{};
-		cached = (GetEnvironmentVariableA("VIVOX_STUB_TRACE", value, sizeof(value)) > 0 && value[0] == '1') ? 1 : 0;
-	}
-	return cached != 0;
+	return true;
 }
 // fopen's default sharing mode can transiently fail when two threads append
 // to the same file at nearly the same instant (observed as silently missing
