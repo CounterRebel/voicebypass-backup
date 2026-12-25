@@ -5,11 +5,15 @@
 #include <ws2tcpip.h>
 #include "protocol.h"
 #include "secure_transport.h"
+#ifdef VOICE_RELAY_TESTING
+#include "observer_snapshot.h"
+#endif
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <map>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -21,6 +25,9 @@ public:
 	static constexpr std::size_t max_connections = FD_SETSIZE - 1;
 	static constexpr std::size_t max_pending_bytes = 32768;
 	static constexpr std::uint64_t heartbeat_timeout_ms = 90000;
+#ifdef VOICE_RELAY_TESTING
+	static constexpr std::uint64_t observer_handshake_timeout_ms = 5000;
+#endif
 	Server() = default;
 	explicit Server(std::function<std::uint64_t()> monotonic_clock) : monotonic_clock_(std::move(monotonic_clock)) {}
 	Server(const Server&) = delete;
@@ -154,6 +161,31 @@ public:
 	std::uint16_t port() const { return port_; }
 	std::size_t connection_count() const { return clients_.size(); }
 
+#ifdef VOICE_RELAY_TESTING
+	void set_verified_routing_for_test(const secure::Key& ticket_key, const VerifiedRoster& roster,
+		std::function<std::uint64_t()> wall_clock) {
+		if (!started_ || !clients_.empty()) throw std::logic_error("test routing must be set before clients connect");
+		processor_ = protocol::Processor(ticket_key, std::move(wall_clock));
+		processor_.enable_verified_team_routing(roster, monotonic_clock_);
+	}
+	void set_observer_receiver_for_test(VerifiedRoster& roster) {
+		if (!started_ || !clients_.empty() || observer_roster_) throw std::logic_error("test observer must be set before clients connect");
+		roster.invalidate();
+		observer_roster_ = &roster;
+	}
+	std::size_t pending_verified_audio_for_test() const {
+		std::size_t count = 0;
+		for (const auto& pair : clients_) count += pair.second.audio_guards.size();
+		return count;
+	}
+	void set_send_limit_for_test(std::size_t limit) { test_send_limit_ = limit; }
+	std::size_t sent_verified_audio_for_test() const {
+		for (const auto& pair : clients_)
+			if (!pair.second.audio_guards.empty()) return pair.second.sent;
+		return 0;
+	}
+#endif
+
 	bool tick(long timeout_ms, std::string& error) {
 		if (listener_ == INVALID_SOCKET || timeout_ms < 0) { error = "server is not started or timeout is negative"; return false; }
 		fd_set reads, writes;
@@ -170,6 +202,15 @@ public:
 				const std::uint64_t remaining = elapsed >= heartbeat_timeout_ms ? 0 : heartbeat_timeout_ms - elapsed;
 				if (remaining < static_cast<std::uint64_t>(timeout_ms)) timeout_ms = static_cast<long>(remaining);
 			}
+#ifdef VOICE_RELAY_TESTING
+			if (observer_roster_) {
+				const std::uint64_t started = client.authenticated ? client.observer_challenge_at_ms : client.observer_accepted_at_ms;
+				const std::uint64_t limit = client.authenticated ? VerifiedRoster::max_age_ms : observer_handshake_timeout_ms;
+				const std::uint64_t elapsed = before_select < started ? limit : before_select - started;
+				const std::uint64_t remaining = elapsed >= limit ? 0 : limit - elapsed;
+				if (remaining < static_cast<std::uint64_t>(timeout_ms)) timeout_ms = static_cast<long>(remaining);
+			}
+#endif
 		}
 		timeval timeout{timeout_ms / 1000, (timeout_ms % 1000) * 1000};
 		int selected = select(0, &reads, &writes, nullptr, &timeout);
@@ -178,6 +219,16 @@ public:
 		// Process only sockets included in the fd_sets; newly accepted peers wait for the next tick.
 		for (auto& pair : clients_) {
 			Client& client = pair.second;
+#ifdef VOICE_RELAY_TESTING
+			if (observer_roster_) {
+				const std::uint64_t started = client.authenticated ? client.observer_challenge_at_ms : client.observer_accepted_at_ms;
+				const std::uint64_t limit = client.authenticated ? VerifiedRoster::max_age_ms : observer_handshake_timeout_ms;
+				if (now < started || now - started >= limit) {
+					std::fprintf(stderr, "relay: test observer timed out or clock moved backward\n");
+					client.closing = true;
+				}
+			}
+#endif
 			if (client.heartbeat_enabled && now - client.last_heartbeat_ms >= heartbeat_timeout_ms) {
 				std::fprintf(stderr, "relay: heartbeat timed out for client id=%llu\n",
 					static_cast<unsigned long long>(pair.first));
@@ -214,6 +265,9 @@ public:
 		SecureZeroMemory(current_key_.data(), current_key_.size());
 		SecureZeroMemory(previous_key_.data(), previous_key_.size());
 		has_previous_key_ = false;
+#ifdef VOICE_RELAY_TESTING
+		observer_roster_ = nullptr;
+#endif
 	}
 
 private:
@@ -222,6 +276,7 @@ private:
 		FrameDecoder decoder;
 		std::vector<std::uint8_t> pending;
 		std::size_t sent = 0;
+		std::vector<protocol::Processor::QueuedAudioGuard> audio_guards;
 		std::uint64_t dropped_audio_frames = 0;
 		std::uint64_t last_heartbeat_ms = 0;
 		bool closing = false;
@@ -232,6 +287,11 @@ private:
 		secure::Nonce client_nonce{};
 		secure::Nonce server_nonce{};
 		secure::Channel channel;
+#ifdef VOICE_RELAY_TESTING
+		std::unique_ptr<ObserverChallenge> observer_challenge;
+		std::uint64_t observer_accepted_at_ms = 0;
+		std::uint64_t observer_challenge_at_ms = 0;
+#endif
 	};
 
 	static std::string local_timestamp() {
@@ -265,7 +325,11 @@ private:
 			error = "accept failed: " + std::to_string(code);
 			return false;
 		}
-		if (clients_.size() >= max_connections || next_id_ == 0) {
+		if (clients_.size() >= max_connections || next_id_ == 0
+#ifdef VOICE_RELAY_TESTING
+			|| (observer_roster_ && !clients_.empty())
+#endif
+			) {
 			std::fprintf(stderr, "relay: connection refused: capacity or ID exhaustion\n");
 			close_socket(socket_handle);
 			return true;
@@ -279,16 +343,33 @@ private:
 		const ClientId id = next_id_++;
 		auto inserted = clients_.try_emplace(id);
 		inserted.first->second.socket = socket_handle;
+#ifdef VOICE_RELAY_TESTING
+		if (observer_roster_) inserted.first->second.observer_accepted_at_ms = monotonic_clock_();
+#endif
 		return true;
 	}
 
 	void flush(Client& client) {
-		const std::size_t remaining = client.pending.size() - client.sent;
+		for (const auto& guard : client.audio_guards) {
+			if (!processor_.audio_guard_current(guard)) {
+				std::fprintf(stderr, "relay: closing client with revoked queued verified audio\n");
+				client.closing = true;
+				return;
+			}
+		}
+		std::size_t remaining = client.pending.size() - client.sent;
+#ifdef VOICE_RELAY_TESTING
+		if (test_send_limit_ != 0 && remaining > test_send_limit_) remaining = test_send_limit_;
+#endif
 		int count = send(client.socket, reinterpret_cast<const char*>(client.pending.data() + client.sent),
 			static_cast<int>(remaining), 0);
 		if (count > 0) {
 			client.sent += static_cast<std::size_t>(count);
-			if (client.sent == client.pending.size()) { client.pending.clear(); client.sent = 0; }
+			if (client.sent == client.pending.size()) {
+				client.pending.clear();
+				client.sent = 0;
+				client.audio_guards.clear();
+			}
 		} else if (count == 0 || WSAGetLastError() != WSAEWOULDBLOCK) {
 			std::fprintf(stderr, "relay: client send failed or closed\n");
 			client.closing = true;
@@ -315,8 +396,27 @@ private:
 		return true;
 	}
 
-	bool handle_wire_frame(ClientId id, Client& client, const Frame& wire, std::string& error) {
-		if (!client.authenticated) {
+	#ifdef VOICE_RELAY_TESTING
+		bool issue_observer_challenge(Client& client, std::string& error) {
+			ObserverChallenge::Token token{};
+			if (!secure::random_nonce(token, error)) return false;
+			client.observer_challenge_at_ms = monotonic_clock_();
+			if (!client.observer_challenge->begin(token, client.observer_challenge_at_ms)) {
+				error = "observer challenge clock moved backward";
+				return false;
+			}
+			Frame challenge{0x11, std::vector<std::uint8_t>(token.begin(), token.end())};
+			Frame envelope;
+			if (!client.channel.seal(challenge, envelope, error) || !enqueue_wire(client, envelope)) {
+				if (error.empty()) error = "observer challenge output queue is full";
+				return false;
+			}
+			return true;
+		}
+	#endif
+
+		bool handle_wire_frame(ClientId id, Client& client, const Frame& wire, std::string& error) {
+			if (!client.authenticated) {
 			if (client.handshake_step == 0) {
 				secure::KeyId incoming_id{};
 				bool has_incoming_id = false;
@@ -355,6 +455,12 @@ private:
 				if (!ok) { if (error.empty()) error = "client output queue is full"; return false; }
 				client.authenticated = true;
 				client.handshake_step = 2;
+#ifdef VOICE_RELAY_TESTING
+				if (observer_roster_) {
+					client.observer_challenge = std::make_unique<ObserverChallenge>(*observer_roster_);
+					return issue_observer_challenge(client, error);
+				}
+#endif
 				return true;
 			}
 			error = "unexpected client authentication state";
@@ -362,6 +468,23 @@ private:
 		}
 		Frame frame;
 		if (!client.channel.open(wire, frame, error)) return false;
+#ifdef VOICE_RELAY_TESTING
+		if (observer_roster_) {
+			ObserverChallenge::Token token{};
+			if (frame.type != 0x10 || frame.payload.size() < token.size()) {
+				client.observer_challenge->disconnected();
+				error = "invalid test observer snapshot";
+				return false;
+			}
+			std::copy_n(frame.payload.begin(), token.size(), token.begin());
+			std::vector<std::uint8_t> payload(frame.payload.begin() + token.size(), frame.payload.end());
+			if (!client.observer_challenge->apply(token, payload, monotonic_clock_())) {
+				error = "invalid or stale test observer snapshot";
+				return false;
+			}
+			return issue_observer_challenge(client, error);
+		}
+#endif
 		auto outcome = processor_.process(id, frame);
 		if (frame.type == protocol::auth_ticket && outcome.status == protocol::Status::unauthenticated) {
 			error = "banned account rejected";
@@ -415,6 +538,11 @@ private:
 			auto it = clients_.find(delivery.recipient);
 			if (it == clients_.end() || it->second.closing || !it->second.authenticated) continue;
 			Client& target = it->second;
+			if (delivery.verified_sender != 0 && target.audio_guards.size() >= 256) {
+				std::fprintf(stderr, "relay: verified audio guard limit exceeded\n");
+				target.closing = true;
+				continue;
+			}
 			if (!has_pending_capacity(target, encrypted_wire_size(delivery.frame))) {
 				if (delivery.frame.type == protocol::audio_delivery) {
 					++target.dropped_audio_frames;
@@ -439,11 +567,17 @@ private:
 			if (!enqueue_wire(target, envelope)) {
 				std::fprintf(stderr, "relay: encrypted frame size calculation mismatch\n");
 				target.closing = true;
+			} else if (delivery.verified_sender != 0) {
+				target.audio_guards.push_back(processor_.audio_guard(delivery.verified_sender,
+					delivery.recipient, delivery.frame.payload[protocol::sender_id_size + 4]));
 			}
 		}
 	}
 
 	void remove(ClientId id, Client& client, bool notify) {
+#ifdef VOICE_RELAY_TESTING
+		if (observer_roster_ && client.authenticated) ObserverSnapshot(*observer_roster_).disconnected();
+#endif
 		protocol::Outcome outcome = processor_.disconnect(id);
 		if (outcome.status != protocol::Status::ok && outcome.status != protocol::Status::not_joined)
 			std::fprintf(stderr, "relay: unexpected disconnect result\n");
@@ -467,6 +601,10 @@ private:
 	secure::KeyId previous_key_id_{};
 	bool has_previous_key_ = false;
 	std::function<std::uint64_t()> monotonic_clock_ = [] { return GetTickCount64(); };
+#ifdef VOICE_RELAY_TESTING
+	std::size_t test_send_limit_ = 0;
+	VerifiedRoster* observer_roster_ = nullptr;
+#endif
 };
 
 } // namespace voice_relay

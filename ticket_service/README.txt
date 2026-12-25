@@ -8,11 +8,17 @@ per-account relay ticket (relay/ticket.h) automatically, using the login
 session they already have in the UT4 client -- no separate password or key
 to type in, and no change whatsoever to UT4MasterServer.
 
-It exposes two endpoints:
+It exposes three endpoints:
+
+	POST /configuration
+	Body: {}
+	Response: {"oauth_client_id":"<non-secret client id>",
+			   "relay_key_provisioned":true,"ticket_ttl_seconds":21600}
 
 	POST /enroll
-	Body: {"exchange_code":"<one-time code from the game's own login session>"}
-	Response: {"ticket":"<hex-encoded relay ticket>"}  (200)
+	Body: {"exchange_code":"<one-time code from the launcher's login session>"}
+	Response: {"ticket":"<hex-encoded relay ticket>",
+			   "relay_key":"<64 hex characters>"}     (200)
 		   or {"error":"..."}                           (4xx/5xx)
 
 	POST /convergence-status
@@ -20,36 +26,38 @@ It exposes two endpoints:
 	Response: {"banned":false}                          (200)
 		   or {"error":"convergence_banned"}            (403)
 
-The second endpoint grants no relay or game access. It only verifies the signed
-account identity and checks the same voice-bans.txt used by the relay, allowing
-the official Convergence launcher to remove a newly banned active session.
+The configuration endpoint exposes no OAuth secret. It lets the launcher verify
+the actual deployed OAuth client id, relay-key provisioning, and ticket lifetime
+before minting an enrollment code. The status endpoint grants no relay or game
+access. It only verifies the signed account identity and checks the same
+voice-bans.txt used by the relay, allowing the official Convergence launcher to
+remove a newly banned active session.
 
 How a ticket gets issued, end to end
 -------------------------------------
-1. The player runs tools\voice_login.exe once. It performs the exact same
-   public grant_type=password handshake UT4's own in-game login screen
-   already performs directly against UT4MasterServer (this is documented
-   in UT4MasterServer's own SessionController as how the login screen
-   works when you start the game without a launcher), then mints an enrollment
-   exchange code. voice_login.exe never writes the password to disk or to any
-   log; it is held in memory only for the one login call.
-2. That code is POSTed to this service's /enroll endpoint before any second
-   code is created. UT4MasterServer allows only one active exchange code for
-   an account/client, so creating the game code first would invalidate the
-   enrollment code.
+1. After explicit voice opt-in, the launcher checks POST /configuration and
+   requires the known Launcher OAuth client id, relay-key provisioning, and a
+   ticket lifetime of at least one hour. This verifies the actual deployment,
+   not merely the source default.
+2. The launcher mints an enrollment exchange code from its existing signed-in
+   session and POSTs it to /enroll before creating the separate game code.
+   UT4MasterServer keeps one active code per account, creating client, and code
+   kind, so another mint in that scope replaces it. Enrollment is allowed to
+   finish or time out before the game-code request; failure disables voice but
+   does not block launching the game.
 3. This service redeems the code with the UT4MasterServer itself
-   (POST /account/api/oauth/token, grant_type=exchange_code), using the
-   same public client_id/secret every installed UT4 client already uses.
-   This is the master server proving the code is real and telling us
-   which account it belongs to -- not something this service can forge.
+   (POST /account/api/oauth/token, grant_type=exchange_code). The source
+   default identifies the Launcher OAuth client; deployment can override it.
+   The master server validates the code and identifies its account.
 4. This service calls GET /account/api/oauth/verify with the resulting
    access token to read back the verified account_id.
 5. This service signs a Ticket (relay/ticket.h) naming that account_id
    and an expiry, using VIVOX_TICKET_KEY. Only the issuer and verifying relay
    hold this key; it must never reach game clients.
-6. The encoded ticket is returned to the caller. Only after enrollment has
-   consumed that code does voice_login.exe mint the separate game exchange
-   code, then cache the ticket via relay/ticket_store.h for the relay.
+6. The encoded ticket and provisioned relay key are returned to the launcher.
+   It protects them in a per-game CurrentUser DPAPI file and passes only that
+   file's path to the opted-in game process. The game mints no ticket and reads
+   no launcher refresh token.
 
 Why this is safe
 -----------------
@@ -60,15 +68,18 @@ Why this is safe
 * VIVOX_TICKET_KEY is a second, independent secret from the relay's own
   VIVOX_RELAY_KEY (secure_transport.h). Neither key, if leaked, lets an
   attacker forge the other.
-* The "client_basic_auth" value is not a secret: it is the UT4 game
-  client's own public OAuth client_id/secret, already shipped inside the
-  installed game and visible in UT4MasterServer's own wwwroot/login.htm.
+* The OAuth client configuration is deployment-dependent; don't infer the
+  deployed client from the source default or disclose configured credentials.
 
 Deployment
 ----------
-Build (same pattern as the rest of relay/, no CMake project yet):
+Build with the repository CMake project:
 
-	cl /nologo /EHsc /std:c++17 main.cpp bcrypt.lib ws2_32.lib winhttp.lib /Fe:ticket_service.exe
+	cmake --build build --config Release --target ticket_service
+
+For a standalone MSVC build from this directory:
+
+	cl /nologo /EHsc /std:c++17 main.cpp bcrypt.lib crypt32.lib ws2_32.lib winhttp.lib /Fe:ticket_service.exe
 
 Run with these environment variables set:
 
@@ -87,8 +98,8 @@ Run with these environment variables set:
 	CONVERGENCE_BAN_LIST     optional path to the relay's voice-bans.txt. When
 							 set, banned accounts receive HTTP 403 from enrollment
 							 and status checks. Invalid/unreadable files fail closed.
-	UT4_CLIENT_BASIC_AUTH    optional override for the public client Basic
-							 auth header value documented above.
+	UT4_CLIENT_BASIC_AUTH    optional override for the source-default OAuth
+							 client Basic auth header.
 
 This service listens in plain HTTP on a loopback address by default. Put a
 TLS-terminating reverse proxy in front of it before exposing it to anything

@@ -237,7 +237,8 @@ int main() {
 		"audio can precede a pending join reply and decodes big-endian sender");
 	test_peer_frame(Frame{p::reply, {p::join, 0}}, false, false, "unsolicited membership reply rejected");
 	test_peer_frame(Frame{p::reply, {p::leave, 0}}, true, false, "mismatched membership reply rejected");
-	test_peer_frame(Frame{p::reply, {p::join, 8}}, true, false, "status past unauthenticated is rejected");
+	test_peer_frame(Frame{p::reply, {p::join, 8}}, true, false, "team-unverified status is rejected for join");
+	test_peer_frame(Frame{p::reply, {p::join, 9}}, true, false, "unknown status is rejected");
 	test_peer_frame(Frame{p::reply, {p::join}}, true, false, "short reply rejected");
 	test_peer_frame(Frame{p::reply, {p::audio, 0}}, false, false, "unexpected audio success reply rejected");
 	test_peer_frame(Frame{p::audio_delivery, {0, 0, 0, 0, 0, 0, 0, 0, 1}}, false, false, "zero sender rejected");
@@ -247,6 +248,8 @@ int main() {
 	test_peer_frame(Frame{0x83, {}}, false, false, "unknown server frame rejected");
 	test_joined_reply_status(p::audio, p::Status::invalid_payload, false,
 		"audio error reply other than not_joined is accepted without clearing membership");
+	test_joined_reply_status(p::audio, p::Status::team_unverified, false,
+		"team-unverified audio reply preserves membership");
 	test_joined_reply_status(p::audio, p::Status::not_joined, true,
 		"audio reply with not_joined status is accepted and clears membership");
 	test_joined_reply_status(p::leave, p::Status::not_joined, true,

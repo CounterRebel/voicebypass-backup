@@ -120,6 +120,15 @@ void handle_connection(SOCKET client, ticket_service::Config config) {
 		return;
 	}
 
+	if (path == "/configuration") {
+		const std::string response = "{\"oauth_client_id\":\"" + config.client_id +
+			"\",\"relay_key_provisioned\":" + (config.provision_relay_key ? "true" : "false") +
+			",\"ticket_ttl_seconds\":" + std::to_string(config.ticket_ttl_seconds) + "}";
+		send_response(client, 200, "OK", response);
+		closesocket(client);
+		return;
+	}
+
 	if (path == "/convergence-status") {
 		std::string ticket_hex;
 		if (!ticket_service::json_string_field(body, "ticket", ticket_hex)) {

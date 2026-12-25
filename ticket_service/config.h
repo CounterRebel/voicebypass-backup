@@ -7,8 +7,13 @@
 #include "text_util.h"
 #include "../relay/secure_transport.h"
 #include <windows.h>
+#include <wincrypt.h>
+#include <algorithm>
 #include <cstdlib>
 #include <string>
+#include <vector>
+
+#pragma comment(lib, "crypt32.lib")
 
 namespace ticket_service {
 
@@ -31,13 +36,29 @@ struct Config {
 	// The relay voice-ban list is also the Convergence ban authority. When
 	// configured, it blocks enrollment and is checked by active launcher workers.
 	std::string convergence_ban_list;
-	// The UT4 game client's own public OAuth client_id/secret (Basic-auth
-	// value), the same credentials already baked into every installed
-	// client and visible in UT4MasterServer's own wwwroot/login.htm -- not
-	// a secret this service introduces or needs to keep confidential.
+	// The source default identifies the Launcher OAuth client in the master
+	// server. Deployment can override it with UT4_CLIENT_BASIC_AUTH.
 	std::string client_basic_auth =
 		"Basic MzRhMDJjZjhmNDQxNGUyOWIxNTkyMTg3NmRhMzZmOWE6ZGFhZmJjY2M3Mzc3NDUwMzlkZmZlNTNkOTRmYzc2Y2Y=";
+	std::string client_id;
 };
+
+inline bool basic_auth_client_id(const std::string& header, std::string& client_id) {
+	constexpr char prefix[] = "Basic ";
+	if (header.rfind(prefix, 0) != 0) return false;
+	DWORD size = 0;
+	const char* encoded = header.c_str() + sizeof(prefix) - 1;
+	if (!CryptStringToBinaryA(encoded, 0, CRYPT_STRING_BASE64, nullptr, &size, nullptr, nullptr) || size == 0 || size > 1024)
+		return false;
+	std::vector<std::uint8_t> decoded(size);
+	if (!CryptStringToBinaryA(encoded, 0, CRYPT_STRING_BASE64, decoded.data(), &size, nullptr, nullptr)) return false;
+	const auto colon = std::find(decoded.begin(), decoded.begin() + size, static_cast<std::uint8_t>(':'));
+	if (colon == decoded.begin() || colon == decoded.begin() + size) return false;
+	client_id.assign(decoded.begin(), colon);
+	return client_id.size() == 32 && std::all_of(client_id.begin(), client_id.end(), [](char value) {
+		return (value >= '0' && value <= '9') || (value >= 'a' && value <= 'f') || (value >= 'A' && value <= 'F');
+	});
+}
 
 inline std::string env_string(const char* name, const std::string& fallback) {
 	char value[1024]{};
@@ -88,6 +109,10 @@ inline bool load_config_from_environment(Config& config, std::string& error) {
 
 	std::string override_auth = env_string("UT4_CLIENT_BASIC_AUTH", "");
 	if (!override_auth.empty()) config.client_basic_auth = override_auth;
+	if (!basic_auth_client_id(config.client_basic_auth, config.client_id)) {
+		error = "UT4_CLIENT_BASIC_AUTH is not a valid Basic credential with a 32-character client id";
+		return false;
+	}
 	config.convergence_ban_list = env_string("CONVERGENCE_BAN_LIST", "");
 	return true;
 }

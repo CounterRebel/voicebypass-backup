@@ -18,6 +18,7 @@
 #include "..\audio\capture.h"
 #include "..\audio\receiver.h"
 #include "..\relay\persistent_session.h"
+#include "..\relay\session_credentials.h"
 #include "..\relay\ticket_store.h"
 
 #include <algorithm>
@@ -68,7 +69,7 @@ public:
 
 	void start(const std::string& channel, const std::string& host, std::uint16_t port) {
 		stop();
-		if (channel.empty() || host.empty() || port == 0) return;
+		if (channel.empty() || host.empty() || port == 0 || !credentials_enabled()) return;
 		channel_ = channel;
 		tracking_room_ = false;
 		audio_enabled_.store(true);
@@ -85,6 +86,7 @@ public:
 			if (log_hook) log_hook("audio-bridge: FAILED: match-room tracking configuration invalid");
 			return;
 		}
+		if (!credentials_enabled()) return;
 		channel_.clear();
 		tracking_room_ = true;
 		audio_enabled_.store(false);
@@ -174,6 +176,19 @@ public:
 	std::string last_error() const { return last_error_; }
 
 private:
+	static bool credentials_enabled() {
+		const auto mode = voice_relay::SessionCredentials::mode();
+		if (mode == voice_relay::SessionCredentials::Mode::disabled) {
+			if (log_hook) log_hook("audio-bridge: launcher disabled Convergence voice for this game session");
+			return false;
+		}
+		if (mode == voice_relay::SessionCredentials::Mode::invalid) {
+			if (log_hook) log_hook("audio-bridge: invalid launcher voice mode; failing closed");
+			return false;
+		}
+		return true;
+	}
+
 	void fail(const std::string& message) {
 		last_error_ = message;
 		running_.store(false);
@@ -192,6 +207,8 @@ private:
 			~ComGuard() { if (owned) CoUninitialize(); }
 		} comGuard{comInitialized};
 		if (!comInitialized && log_hook) log_hook("audio-bridge: COM initialization failed; relay remains available");
+		const bool isolated_session = voice_relay::SessionCredentials::mode() ==
+			voice_relay::SessionCredentials::Mode::session;
 		std::uint64_t nextTicketAttempt = 0;
 		std::uint64_t nextTicketReload = 0;
 		std::uint64_t nextAudioAttempt = 0;
@@ -225,14 +242,22 @@ private:
 			if (relay.state() == voice_relay::PersistentSession::State::disconnected) {
 				if (now < nextTicketAttempt) { Sleep(50); continue; }
 				std::vector<std::uint8_t> ticket;
-				if (!voice_relay::TicketStore::load(ticket, error) || !relay.start(host_, port_, ticket, now, error)) {
+				voice_relay::secure::Key transport_key{};
+				const bool loaded = isolated_session
+					? voice_relay::SessionCredentials::load(ticket, transport_key, error)
+					: voice_relay::TicketStore::load(ticket, error);
+				const bool started = loaded && (isolated_session
+					? relay.start(host_, port_, ticket, transport_key, now, error)
+					: relay.start(host_, port_, ticket, now, error));
+				if (!started) {
 					if (log_hook) log_hook(("relay: ticket setup failed: " + error).c_str());
 					nextTicketAttempt = now + 5000;
-					continue;
 				}
-				SecureZeroMemory(ticket.data(), ticket.size());
+				if (!ticket.empty()) SecureZeroMemory(ticket.data(), ticket.size());
+				SecureZeroMemory(transport_key.data(), transport_key.size());
+				if (!started) continue;
 			}
-			if (relay.state() == voice_relay::PersistentSession::State::backoff && now >= nextTicketReload) {
+			if (!isolated_session && relay.state() == voice_relay::PersistentSession::State::backoff && now >= nextTicketReload) {
 				std::vector<std::uint8_t> ticket;
 				if (!voice_relay::TicketStore::load(ticket, error) || !relay.update_ticket(ticket, error)) {
 					if (log_hook) log_hook(("relay: ticket reload failed: " + error).c_str());

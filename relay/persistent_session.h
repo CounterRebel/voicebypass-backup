@@ -19,20 +19,20 @@ public:
 
 	bool start(const std::string& host, std::uint16_t port, const std::vector<std::uint8_t>& ticket,
 		std::uint64_t now, std::string& error) {
-		if (host.empty() || !port || ticket.empty()) { error = "relay host, port and account ticket are required"; return false; }
-		stop();
-		host_ = host;
-		port_ = port;
-		ticket_ = ticket;
-		state_ = State::backoff;
-		retry_at_ = now;
-		return true;
+		return start_impl(host, port, ticket, nullptr, now, error);
+	}
+
+	bool start(const std::string& host, std::uint16_t port, const std::vector<std::uint8_t>& ticket,
+		const secure::Key& transport_key, std::uint64_t now, std::string& error) {
+		return start_impl(host, port, ticket, &transport_key, now, error);
 	}
 
 	void stop() {
 		session_.close();
 		if (!ticket_.empty()) SecureZeroMemory(ticket_.data(), ticket_.size());
 		ticket_.clear();
+		SecureZeroMemory(transport_key_.data(), transport_key_.size());
+		has_transport_key_ = false;
 		desired_room_.clear();
 		state_ = State::disconnected;
 		failures_ = 0;
@@ -78,8 +78,11 @@ public:
 		if (state_ == State::disconnected) { error = "persistent relay session is stopped"; return false; }
 		if (state_ == State::backoff) {
 			if (now < retry_at_) return true;
-			session_.enable_key_rotation(use_key_rotation_);
-			if (!session_.connect(host_, port_, error)) return retry(now, error);
+			session_.enable_key_rotation(!has_transport_key_ && use_key_rotation_);
+			const bool connected = has_transport_key_
+				? session_.connect(host_, port_, transport_key_, error)
+				: session_.connect(host_, port_, error);
+			if (!connected) return retry(now, error);
 			state_ = State::connecting;
 			deadline_ = now + operation_timeout_ms;
 		}
@@ -145,9 +148,25 @@ public:
 	}
 
 private:
+	bool start_impl(const std::string& host, std::uint16_t port, const std::vector<std::uint8_t>& ticket,
+		const secure::Key* transport_key, std::uint64_t now, std::string& error) {
+		if (host.empty() || !port || ticket.empty()) { error = "relay host, port and account ticket are required"; return false; }
+		stop();
+		host_ = host;
+		port_ = port;
+		ticket_ = ticket;
+		if (transport_key) {
+			transport_key_ = *transport_key;
+			has_transport_key_ = true;
+		}
+		state_ = State::backoff;
+		retry_at_ = now;
+		return true;
+	}
+
 	bool retry(std::uint64_t now, std::string& error) {
 		session_.close();
-		if (!use_key_rotation_ && (error.find("relay closed") != std::string::npos ||
+		if (!has_transport_key_ && !use_key_rotation_ && (error.find("relay closed") != std::string::npos ||
 			error.find("invalid client hello") != std::string::npos)) {
 			use_key_rotation_ = true;
 		}
@@ -166,6 +185,8 @@ private:
 	std::string desired_room_;
 	std::uint16_t port_ = 0;
 	std::vector<std::uint8_t> ticket_;
+	secure::Key transport_key_{};
+	bool has_transport_key_ = false;
 	std::uint64_t deadline_ = 0;
 	std::uint64_t heartbeat_deadline_ = 0;
 	std::uint64_t membership_deadline_ = 0;

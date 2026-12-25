@@ -724,10 +724,10 @@ The deployed Engine\Binaries\Win64\version.dll previously had SHA-256
 D96EE7C94B78E4BAFAF063E4C24B2A075F2957B82A78366F699DCFE869842FD1, matching
 build\version.dll, and was seen in the installation-wide scan. A subsequent
 read-only check found the deployed file absent. This investigation did not
-remove or restore it; the cause of the change is unknown. The existing go.cmd
-deploys and runs the experimental proxy; do not use it as an ABI verification
-harness. The Visual Studio project also deploys the proxy and rotates a log in
-its post-build step; do not use a normal solution build as an isolated check.
+remove or restore it; the cause of the change is unknown. At the time, go.cmd
+and the Visual Studio project could deploy the experimental proxy. The old
+probe has since been removed and go.cmd disabled. Existing installed or
+packaged binaries are not retroactively changed by that source fix.
 
 Offline SDK probe
 -----------------

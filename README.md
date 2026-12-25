@@ -37,8 +37,8 @@ several critical usability fixes:
   path.
 - Push-to-talk behavior has been corrected so the mic is not forced open and the
   client honors the actual PTT state.
-- Match-room and team-color routing logic is in place so voice is properly
-  scoped for the active game mode.
+- Match-room and team-color routing uses client-declared state for cooperating
+  clients; it does not enforce team confidentialwwwdity against modified clients.
 - In-game per-player mute is supported through the Vivox-compatible request
   path; the participant-mute request now succeeds and suppresses only that
   player's playback locally.
@@ -95,6 +95,11 @@ password and must not be committed to source control, posted publicly, or sent
 through an unsecured channel. If the key is exposed, generate a new one and
 restart the relay and all clients.
 
+Team and match claims are not verified by the relay. Account authentication
+proves neither match membership nor team, and a modified client can listen to
+another team's audio. Do not use team voice for confidential information.
+See `relay\README.txt` for the missing trusted game-server authority.
+
 ## Building
 
 On Windows, install Visual Studio 2026 with the Desktop development with C++
@@ -123,6 +128,9 @@ ctest --test-dir build-sdk -C Release --output-on-failure
 ```
 
 The outputs are under `build-source\Release` and `build-sdk\Release`.
+The legacy Vivox identification probe has been removed from the proxy build;
+previously built archives and installed DLLs are not changed by this fix and
+must not be treated as probe-free. Rebuild the payload before distributing it.
 These builds do not use a binary packer. They compile the binaries; they do not
 by themselves produce a usable installer package. The current installer still
 requires the separately signed package described in `ticket_service\README.txt`.

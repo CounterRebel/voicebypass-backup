@@ -127,11 +127,11 @@ void test_authenticated_presence() {
 		ok = pump();
 		Frame response;
 		while (ok && requester.pop(response))
-			requester_authenticated = response.type == p::reply && response.payload ==
-				std::vector<std::uint8_t>{p::auth_ticket, static_cast<std::uint8_t>(p::Status::ok)};
+			requester_authenticated = requester_authenticated || (response.type == p::reply && response.payload ==
+				std::vector<std::uint8_t>{p::auth_ticket, static_cast<std::uint8_t>(p::Status::ok)});
 		while (ok && friend_client.pop(response))
-			friend_authenticated = response.type == p::reply && response.payload ==
-				std::vector<std::uint8_t>{p::auth_ticket, static_cast<std::uint8_t>(p::Status::ok)};
+			friend_authenticated = friend_authenticated || (response.type == p::reply && response.payload ==
+				std::vector<std::uint8_t>{p::auth_ticket, static_cast<std::uint8_t>(p::Status::ok)});
 	}
 	AccountId offline_account{};
 	offline_account.fill(3);

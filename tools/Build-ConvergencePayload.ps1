@@ -25,6 +25,7 @@ $files = @((Join-Path $proxyBuild 'Release\version.dll'), (Join-Path $sdkBuild '
 foreach ($file in $files) {
 	if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing build output: $file" }
 }
+Invoke-CMake @("-DPROXY_FILE=$($files[0])", "-DSOURCE_DIR=$root", '-P', (Join-Path $root 'tools\check_proxy_no_probe.cmake'))
 Compress-Archive -LiteralPath $files -DestinationPath $package -Force
 Write-Output "Built $package"
 Get-FileHash -LiteralPath ($files + $package) -Algorithm SHA256 | Format-Table -AutoSize

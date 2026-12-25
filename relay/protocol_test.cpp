@@ -75,10 +75,18 @@ int main() {
 	auto redOnly = teams.process(10, redVoice);
 	auto noCrossTeam = teams.process(12, blueVoice);
 	check(redOnly.deliveries.size() == 1 && redOnly.deliveries[0].recipient == 11 &&
-		noCrossTeam.deliveries.empty(), "red and blue team voice cannot cross teams");
+		noCrossTeam.deliveries.empty(), "different declared teams are filtered");
 	auto unknownClosed = teams.process(10, unknownVoice);
 	check(unknownClosed.status == p::Status::ok && unknownClosed.deliveries.empty(),
-		"unknown team voice fails closed instead of leaking across teams");
+		"unknown sender declaration is filtered");
+	teams.process(12, Frame{p::set_color, {1}});
+	auto spoofedRecipient = teams.process(10, redVoice);
+	check(spoofedRecipient.deliveries.size() == 2 && spoofedRecipient.deliveries[1].recipient == 12,
+		"a recipient can claim the sender's team; declarations are not authorization");
+	auto claimedFfa = teams.process(10, yellowVoice);
+	auto legacyVoice = teams.process(10, audio);
+	check(claimedFfa.deliveries.size() == 2 && legacyVoice.deliveries.size() == 2,
+		"claimed free-for-all and legacy audio are not team-filtered");
 	check(teams.process(10, Frame{p::set_color, {3}}).status == p::Status::invalid_payload &&
 		teams.process(99, Frame{p::set_color, {1}}).status == p::Status::not_joined,
 		"invalid or unjoined team-state updates are rejected");

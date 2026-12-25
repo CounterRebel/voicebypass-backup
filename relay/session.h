@@ -113,7 +113,7 @@ public:
 		if (!client_.pop(frame)) return EventResult::empty;
 		SessionEvent result;
 		if (frame.type == protocol::reply) {
-			if (frame.payload.size() != 2 || frame.payload[1] > static_cast<std::uint8_t>(protocol::Status::unauthenticated))
+			if (frame.payload.size() != 2 || !protocol::valid_reply_status(frame.payload[0], frame.payload[1]))
 				return invalid(error, "invalid reply");
 			result.command = frame.payload[0];
 			result.status = static_cast<protocol::Status>(frame.payload[1]);

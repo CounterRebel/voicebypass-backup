@@ -1,7 +1,7 @@
 @echo off
 REM Convenience script for the isolated replacement-SDK test suites only.
-REM It does NOT touch UT4, go.cmd, rollback.cmd, or the old proxy project
-REM (voicebypass.vcxproj/src/hooks.cpp); it only builds and runs the
+REM It does NOT touch UT4, go.cmd, rollback.cmd, or the proxy project
+REM (voicebypass.vcxproj); it only builds and runs the
 REM standalone CMake projects under stub_sdk\ and audio\.
 REM
 REM Prerequisite: each build directory listed below must already have a

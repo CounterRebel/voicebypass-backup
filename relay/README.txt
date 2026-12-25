@@ -37,12 +37,80 @@ Authenticated account presence is queryable without joining a room. Legacy
 servers require reauthentication after leaving a room. Valid audio and
 team-color updates have no reply. Audio produces one type-0x81 delivery per eligible
 member, containing an 8-byte big-endian sender ID followed by the unchanged
-audio bytes. Versioned VBV1 audio also carries the sender's current team color.
-Yellow is free-for-all and reaches every member of the match room. Red/blue
-voice reaches only recipients that explicitly published the same color;
-unknown team state fails closed so unresolved replication cannot leak voice to
-an opponent. Packet metadata refreshes the sender's color for mid-match team
-switches without changing relay channels. Type 0x82 contains exactly the
+audio bytes. Versioned VBV1 audio also carries the sender's declared team color.
+Yellow reaches every member of the room; red/blue reaches recipients declaring
+the same color, and unknown declarations are filtered. These are cooperative
+routing hints, not access control: clients choose their own room and color,
+can impersonate another team or claim yellow, and unversioned audio is not
+team-filtered. Account tickets verify identity, not current match, team, or
+mode. Do not rely on this relay for team voice confidentiality. A secure fix
+requires an authoritative game-server source binding authenticated accounts to
+current match, mode, and team, including changes and disconnects. No such
+source is connected to this relay.
+
+An experimental in-process verified-routing path and bounded, expiring roster
+state exist for integration testing. The verified_wire_test uses two serialized
+loopback listeners with separate synthetic player and observer keys. It tests
+that an authenticated observer snapshot enables teammate audio and that observer
+disconnect revokes routing, including a partially sent frame. Normal server
+builds do not enable this path. The observer_snapshot_test exercises a bounded
+snapshot decoder. The observer_transport_test exercises authenticated transport
+and invalidation. The test listener challenges the observer with a new random
+token per snapshot.
+Responses must fit the 1200-byte application payload, including the 32-byte
+token: maximum members are floor((1200 - 32 - 3 - room length) / 17), subject
+to the 128-member roster limit. Expiration starts at challenge issuance, not
+receipt; responses at or beyond the deadline, duplicates, and mismatched
+responses invalidate the roster. The standalone decoder accepts up to the full
+1200-byte payload.
+This listener exists only in test builds: production observer ingestion, trusted
+server/match binding, and integration with the diagnostic probe are absent. The
+challenge requires a trusted observer that samples after receiving it; it cannot
+prove that replicated game state is fresh or authentic. Test-only handshake and
+response deadlines close stalled connections. The listener remains unsuitable
+for production. Only trusted, independently validated observer data may be
+passed to this API; ordinary client reports cannot establish team membership.
+Experimental audio routing requires unexpired tickets for both peers; it relies on a correct
+system clock, and a ticket found expired cannot be revived without renewal.
+Roster expiry or a backward monotonic clock invalidates that snapshot; a new
+snapshot cannot be accepted until the clock reaches its previous high-water mark.
+Disconnects and observer errors must invalidate the roster. The updated
+session parser recognizes the experimental team-unverified audio status (8),
+but deployment needs compatible clients and user-facing handling. Experimental
+verified audio queued in the shared encrypted TCP buffer is rechecked before
+each send. On roster replacement or invalidation, membership or ticket changes,
+or expiry, the recipient connection is conservatively closed rather than sending
+any remaining buffered bytes; even identical roster refreshes trigger closure if
+audio is still buffered. A bounded guard count also closes persistently slow
+clients. This is intentionally conservative and needs production integration
+and load testing. Bytes already accepted by the operating system cannot be
+retracted. Even with an observer, replicated team changes can arrive late;
+freshness is not instantaneous revocation.
+
+For local investigation only, tools\Get-UT4RosterSnapshot.ps1 reads a supported
+64-bit UT4 client's replicated roster by process ID. It verifies hashes of the
+installed module files and returns counts by default; -IncludeAccountIds also
+outputs account identifiers, so protect that output. Team entries marked by the
+supported build's replicated bot flag are excluded from player counts and
+reported separately as teamBots; otherRosterEntries still includes them. An
+unidentified non-bot team entry remains an error. The serverConnection field
+reports the sampled game connection state, not the identity or authenticity of
+its peer; an open connection does not establish current replication. Optionally,
+-CompareGameLog <path> compares the open connection URL with the room tracked
+from LoadMap entries and reports only match, mismatch, or unavailable. Local map
+changes and closed loads clear the tracked room using the client tracker rules.
+This comparison can be stale during map travel and does not authenticate either
+source or uniquely identify a match. It does not write data or modify the game.
+It does not verify that the process is spectating, that loaded module memory
+matches the files, or which server or match supplied the data. Its two reads can
+detect some concurrent changes, but cannot make the game state atomic or ensure
+that replication is current. Do not use its output as
+relay authorization or as evidence of immediate team-switch revocation. Run
+`pwsh -NoProfile -File tools\Test-UT4RosterSnapshot.ps1` for synthetic bot and
+identity regression tests; these do not verify a real game server.
+
+Packet metadata refreshes the sender's
+color for mid-match team switches. Type 0x82 contains exactly the
 8-byte big-endian ID of a sender who
 left, changed channels, or disconnected; it is sent to the other members of
 their former channel after previously queued audio. A same-channel join or
@@ -170,6 +238,15 @@ caller must serialize calls and handle timeouts, retries and all error events.
 Session traffic is authenticated and encrypted by Client; Session itself is
 not an audio codec. The separate audio\README.txt describes the codec path.
 
+session_credentials.h implements the launcher's isolated opt-in handoff.
+With NCP_CONVERGENCE_MODE=session it decrypts the exact DPAPI-protected NCPVOICE
+blob named by NCP_CONVERGENCE_SESSION_FILE, validates its format, and supplies
+that launch's ticket and transport key without consulting shared per-user files.
+NCP_CONVERGENCE_MODE=disabled starts no audio bridge; an unknown mode fails
+closed. When the mode variable is absent, legacy launches retain the existing
+credential behavior. persistent_session.h accepts an explicit transport key for
+this isolated path and wipes it on stop.
+
 ticket_store.h caches one encoded ticket (relay/ticket.h) at
 %LOCALAPPDATA%\UT4VoiceRelay\relay-ticket.bin, encrypted at rest with
 CurrentUser-scoped Windows DPAPI (CryptProtectData/CryptUnprotectData) so a
@@ -180,13 +257,13 @@ CryptUnprotectData failed) rather than ever returning tampered or
 foreign-user bytes. This header only protects a ticket at rest between runs;
 it has no opinion on how a ticket was obtained -- that is the separate
 ticket-issuing service's job. Link Crypt32.lib when using this header.
-stub_sdk/audio_bridge.h requires a cached ticket before starting the persistent
-session, and retries loading it if missing. During reconnect it reloads cached
-tickets for the original account; a changed account requires restarting the
-game. Reloading does not itself renew a ticket, so reconnect can fail after
-expiry unless another enrollment has saved a fresh ticket. A successful
-account-ticket acknowledgement is required before reporting authenticated
-presence.
+stub_sdk/audio_bridge.h uses isolated session credentials when the launcher
+selects session mode. Otherwise it requires the legacy cached ticket and retries
+loading it if missing. During legacy reconnect it reloads cached tickets for the
+original account; a changed account requires restarting the game. Isolated mode
+keeps the launch ticket and explicit key in memory for reconnects and does not
+read or renew shared credentials. A successful account-ticket acknowledgement is
+required before reporting authenticated presence.
 
 tools/voice_login.exe's `--launch-game-ready` path (launched by
 Start-UT4Voice.ps1 for every UT4 start) is the thing that saves a fresh

@@ -581,7 +581,12 @@ bool install_game_files(HWND window) {
 			show_error(window, recovery_error.c_str()); return false;
 		}
 		if (!CopyFileW(source.c_str(), file.target.c_str(), FALSE)) {
-			show_error(window, L"Could not install the voice DLL. Verify the selected UT4 folder, close UT4, and run this installer as administrator using your own Windows account."); return false;
+			const DWORD code = GetLastError();
+			const std::wstring message = std::wstring(L"Could not install ") + file.name +
+				L" (Windows error " + std::to_wstring(code) +
+				L"). Close UT4 and run this installer as administrator using your own Windows account. "
+				L"Do not delete the original-file backups. Contact support with the error code.";
+			show_error(window, message.c_str()); return false;
 		}
 	}
 	return true;

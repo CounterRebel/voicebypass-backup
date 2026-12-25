@@ -49,9 +49,16 @@
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <None Include="ticket_service\config_test.cpp" />
+    <None Include="crates\host\src\convergence_install.rs" />
+    <None Include="crates\host\src\launch.rs" />
+    <None Include="crates\host\tests\convergence_install.rs" />
+    <None Include="LICENSE" />
     <None Include="src-tauri\src\convergence.rs" />
     <None Include="tools\Build-ConvergencePayload.ps1" />
     <None Include="tools\client_update_test.cpp" />
+    <None Include="tools\Get-UT4RosterSnapshot.ps1" />
+    <None Include="tools\Test-UT4RosterSnapshot.ps1" />
     <None Include="tools\Test-VoiceFriends.ps1" />
     <None Include="tools\Test-VoiceFriendsWindow.ps1" />
     <None Include="tools\Test-VoiceLaunch.ps1" />
@@ -62,12 +69,16 @@
     <None Include="relay\ban_list_test.cpp" />
     <None Include="relay\persistent_session_test.cpp" />
     <None Include="relay\server_capacity_test.cpp" />
+    <None Include="relay\verified_routing_test.cpp" />
+    <None Include="relay\verified_wire_test.cpp" />
+    <None Include="relay\observer_snapshot_test.cpp" />
+    <None Include="relay\observer_transport_test.cpp" />
+    <None Include="relay\session_credentials_test.cpp" />
     <ClCompile Include="src\core.cpp" />
     <ClCompile Include="src\d3d_overlay.cpp" />
-    <ClCompile Include="src\hooks.cpp" />
     <ClCompile Include="src\proxy.cpp" />
     <None Include="stub_sdk\persistent_audio_bridge_test.cpp" />
-    <ClCompile Include="stub_sdk\connection_config_test.cpp" />
+    <None Include="stub_sdk\connection_config_test.cpp" />
     <ClCompile Include="third_party\MinHook\src\hook.c" />
     <ClCompile Include="third_party\MinHook\src\buffer.c" />
     <ClCompile Include="third_party\MinHook\src\trampoline.c" />
@@ -174,14 +185,17 @@
     <ClInclude Include="relay\ban_list.h" />
     <ClInclude Include="relay\client.h" />
     <ClInclude Include="relay\framing.h" />
+    <ClInclude Include="relay\observer_snapshot.h" />
     <ClInclude Include="relay\persistent_session.h" />
     <ClInclude Include="relay\protocol.h" />
     <ClInclude Include="relay\routing.h" />
     <ClInclude Include="relay\secure_transport.h" />
     <ClInclude Include="relay\server.h" />
     <ClInclude Include="relay\session.h" />
+    <ClInclude Include="relay\session_credentials.h" />
     <ClInclude Include="relay\ticket.h" />
     <ClInclude Include="relay\ticket_store.h" />
+    <ClInclude Include="relay\verified_roster.h" />
     <ClInclude Include="src\local_team_state.h" />
     <ClInclude Include="stub_sdk\audio_bridge.h" />
     <ClInclude Include="stub_sdk\connection_config.h" />

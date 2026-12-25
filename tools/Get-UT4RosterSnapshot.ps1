@@ -4,7 +4,8 @@ param(
 	[ValidateRange(1, 2147483647)]
 	[int]$ProcessId,
 
-	[switch]$IncludeAccountIds
+	[switch]$IncludeAccountIds,
+	[string]$CompareGameLog
 )
 
 $ErrorActionPreference = 'Stop'
@@ -73,11 +74,76 @@ $reader = [UT4RosterProcessReader]::new($ProcessId)
 function Read-Pointer([long]$Address) {
 	return [BitConverter]::ToInt64($reader.Read($Address, 8), 0)
 }
+function Read-ConnectionEndpoint([long]$Connection) {
+	$text = $reader.Read($Connection + 0xB0, 16)
+	$address = [BitConverter]::ToInt64($text, 0)
+	$length = [BitConverter]::ToInt32($text, 8)
+	$capacity = [BitConverter]::ToInt32($text, 12)
+	if ($length -lt 2 -or $length -gt 256 -or $capacity -lt $length -or $capacity -gt 1024) {
+		throw 'Invalid connection URL host length.'
+	}
+	$raw = $reader.Read($address, $length * 2)
+	if ($raw[-1] -ne 0 -or $raw[-2] -ne 0) { throw 'Invalid connection URL host terminator.' }
+	$hostText = [Text.Encoding]::Unicode.GetString($raw, 0, ($length - 1) * 2)
+	$port = [BitConverter]::ToInt32($reader.Read($Connection + 0xC0, 4), 0)
+	if ($hostText -cnotmatch '^[A-Za-z0-9.-]+$' -or $port -lt 1 -or $port -gt 65535) {
+		throw 'Invalid connection URL endpoint.'
+	}
+	return [pscustomobject]@{ host = $hostText.ToLowerInvariant(); port = $port }
+}
+function Compare-NetworkLoad($Endpoint, [string[]]$Lines) {
+	if ($null -eq $Endpoint) { return 'unavailable' }
+	$trackedEndpoint = $null
+	$trackedMap = ''
+	$marker = 'LogLoad: LoadMap: '
+	foreach ($line in $Lines) {
+		$begin = $line.IndexOf($marker, [StringComparison]::Ordinal)
+		if ($begin -lt 0) { continue }
+		$url = $line.Substring($begin + $marker.Length)
+		$start = $url.IndexOf('/Game/', [StringComparison]::Ordinal)
+		if ($start -lt 0) { $trackedEndpoint = $null; $trackedMap = ''; continue }
+		$end = $url.IndexOfAny([char[]]"?`r`n ", $start)
+		if ($end -lt 0) { $end = $url.Length }
+		$map = $url.Substring($start, $end - $start)
+		if ($start -eq 0) {
+			if ($map -cne $trackedMap -or $url.Contains('?closed')) { $trackedEndpoint = $null }
+		} else {
+			$trackedEndpoint = $null
+			if ($url[$start - 1] -eq '/') {
+				$candidate = $url.Substring(0, $start - 1)
+				if ($candidate.Length -le 30 -and $candidate -cmatch '^([A-Za-z0-9.-]+):([0-9]+)$') {
+					$port = [uint64]0
+					if ([uint64]::TryParse($Matches[2], [ref]$port) -and $port -ge 1 -and $port -le 65535) {
+						$trackedEndpoint = $candidate.ToLowerInvariant()
+					}
+				}
+			}
+		}
+		$trackedMap = $map
+	}
+	if ($null -eq $trackedEndpoint) { return 'unavailable' }
+	if ($trackedEndpoint -ceq ($Endpoint.host.ToLowerInvariant() + ':' + $Endpoint.port)) { return 'match' }
+	return 'mismatch'
+}
 function Read-Roster {
 	$engine = $modules['UE4-Engine-Win64-Shipping.dll']
 	$mcp = $modules['UE4-OnlineSubsystemMcp-Win64-Shipping.dll']
 	$world = Read-Pointer ($engine + 0x19FFA08)
 	if ($world -eq 0) { throw 'No game world is available.' }
+	$driver = Read-Pointer ($world + 0x38)
+	$connection = [long]0
+	$connectionState = 'none'
+	$endpoint = $null
+	if ($driver -ne 0) {
+		$connection = Read-Pointer ($driver + 0x70)
+		if ($connection -ne 0) {
+			if ((Read-Pointer ($connection + 0x58)) -ne $driver) { throw 'Inconsistent server connection.' }
+			$connectionCode = [BitConverter]::ToInt32($reader.Read($connection + 0x124, 4), 0)
+			if ($connectionCode -lt 0 -or $connectionCode -gt 3) { throw 'Invalid server connection state.' }
+			$connectionState = @('invalid', 'closed', 'pending', 'open')[$connectionCode]
+			if ($CompareGameLog -and $connectionState -eq 'open') { $endpoint = Read-ConnectionEndpoint $connection }
+		}
+	}
 	$state = Read-Pointer ($world + 0xF8)
 	if ($state -eq 0) { throw 'No game state is available.' }
 	$array = $reader.Read($state + 0x3A0, 16)
@@ -88,6 +154,7 @@ function Read-Roster {
 		throw 'Invalid or changing game roster.'
 	}
 	$players = @()
+	$bots = @()
 	$seen = @{}
 	if ($count -gt 0) {
 		$entries = $reader.Read($data, $count * 8)
@@ -98,6 +165,11 @@ function Read-Roster {
 			if ($teamObject -eq 0) { continue }
 			$team = $reader.Read($teamObject + 0x390, 1)[0]
 			if ($team -ne 0 -and $team -ne 1) { continue }
+			# This bit is set by APlayerState::PostInitializeComponents in the supported engine build.
+			if (($reader.Read($player + 0x3B4, 1)[0] -band 4) -ne 0) {
+				$bots += [pscustomobject]@{ player = $player; team = [int]$team }
+				continue
+			}
 			$idObject = Read-Pointer ($player + 0x3E8)
 			if ($idObject -eq 0) {
 				throw 'A team player has no account identity object.'
@@ -123,9 +195,14 @@ function Read-Roster {
 	return [pscustomobject]@{
 		world = $world
 		state = $state
+		driver = $driver
+		connection = $connection
+		connectionState = $connectionState
+		endpoint = $endpoint
 		rosterData = $data
 		rosterCount = $count
 		players = @($players | Sort-Object accountId)
+		bots = @($bots | Sort-Object player)
 	}
 }
 try {
@@ -139,9 +216,15 @@ try {
 	$result = [ordered]@{
 		diagnosticOnly = $true
 		observedAtUtc = [DateTime]::UtcNow.ToString('o')
+		serverConnection = $second.connectionState
 		red = $red
 		blue = $blue
+		teamBots = @($second.bots).Count
 		otherRosterEntries = $second.rosterCount - $red - $blue
+	}
+	if ($CompareGameLog) {
+		$lines = @(Get-Content -LiteralPath $CompareGameLog -ErrorAction Stop)
+		$result.lastNetworkLoadComparison = Compare-NetworkLoad $second.endpoint $lines
 	}
 	if ($IncludeAccountIds) { $result.players = @($second.players) }
 	[pscustomobject]$result | ConvertTo-Json -Depth 4 -Compress
