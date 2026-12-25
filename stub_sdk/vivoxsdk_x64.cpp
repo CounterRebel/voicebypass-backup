@@ -1574,7 +1574,7 @@ int issue(void* request, int* count) {
 		g_ignore_initial_open_mic_sync = forceOpenMicEnabled();
 		if (g_ignore_initial_open_mic_sync) g_audio_bridge.set_muted(false);
 		g_audio_bridge.set_audio_enabled(true);
-	} else if (subtype == 2 || (STUB_LOGIN_SUCCESS && subtype == 4 && status == 0)) {
+	} else if (subtype == 2) {
 		clearParticipantEventTarget();
 		g_audio_bridge.set_audio_enabled(false);
 	} else if (subtype == 61) {

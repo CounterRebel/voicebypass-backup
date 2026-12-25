@@ -89,7 +89,10 @@ public:
 		if (!credentials_enabled()) return;
 		channel_.clear();
 		tracking_room_ = true;
-		audio_enabled_.store(false);
+		// Tracking mode follows the live match room directly. Spectators do not
+		// always receive Vivox's session-add callback, so waiting for that event
+		// would leave their microphone permanently disabled.
+		audio_enabled_.store(true);
 		host_ = host;
 		port_ = port;
 		running_.store(true);

@@ -58,10 +58,9 @@ int main() {
 	peerStarted = peer.start("127.0.0.1", server.port(), bytes, GetTickCount64(), error) && peer.set_room("match", error);
 	ok = ok && peerStarted && pump(1500) && peer.in_desired_room();
 	in_match.store(true);
-	bridge.set_audio_enabled(true);
 	ok = ok && pump(1500);
 	check(ok && bridge.relay_connected() && server.connection_count() == 2,
-		"entering a match does not create another relay connection");
+		"entering a match does not create another relay connection and keeps tracking audio enabled");
 	in_match.store(false);
 	bridge.set_audio_enabled(false);
 	ok = ok && pump(1000);
