@@ -96,6 +96,15 @@ int main() {
 	auto ffaOnly = teams.process(10, yellowVoice);
 	check(ffaOnly.deliveries.size() == 2, "yellow free-for-all voice reaches all match participants");
 
+	p::Processor production;
+	production.require_verified_team_routing();
+	production.process(20, join_red);
+	production.process(21, join_red);
+	auto rejectedClaim = production.process(20, redVoice);
+	check(rejectedClaim.status == p::Status::team_unverified && rejectedClaim.deliveries.size() == 1 &&
+		rejectedClaim.deliveries[0].recipient == 20 && rejectedClaim.deliveries[0].frame.type == p::reply,
+		"production rejects client-declared team routing until a trusted roster is attached");
+
 	stub_sdk::MatchColorTracker dmMode;
 	dmMode.on_load_map("LogLoad: LoadMap: host//Game/Maps/DM-Bishop?Team=0?game=/Script/UnrealTournament.UTDMGameMode");
 	const auto dmRed = stub_sdk::select_voice_color(dmMode.free_for_all(), std::uint8_t{0}, true,

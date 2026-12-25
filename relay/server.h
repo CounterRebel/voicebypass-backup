@@ -106,6 +106,9 @@ public:
 		} else {
 			processor_ = protocol::Processor();
 		}
+		// The production entry point has no trusted game-state source yet. Never
+		// let its client payloads become a team authorization boundary.
+		processor_.require_verified_team_routing();
 		bool result = start(bindAddress, port, key, has_previous_key ? &previous_key : nullptr, error);
 		SecureZeroMemory(key.data(), key.size());
 		SecureZeroMemory(previous_key.data(), previous_key.size());

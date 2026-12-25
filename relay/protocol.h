@@ -97,6 +97,11 @@ public:
 		verified_roster_ = &roster;
 	}
 
+	// Production relay instances call this before accepting clients. Until an
+	// authenticated roster is attached, any team-bearing client payload fails
+	// closed instead of using a client-declared team as an authorization hint.
+	void require_verified_team_routing() { require_verified_team_routing_ = true; }
+
 	struct QueuedAudioGuard {
 		ClientId sender;
 		ClientId recipient;
@@ -248,6 +253,8 @@ public:
 				}
 				return outcome;
 			}
+			if (require_verified_team_routing_ && versioned)
+				return acknowledge(client, frame.type, Status::team_unverified);
 			if (versioned) colors_[client] = senderColor;
 			for (ClientId recipient : route.recipients) {
 				if (versioned) {
@@ -331,6 +338,7 @@ private:
 	Routing routing_;
 	std::unordered_map<ClientId, std::uint8_t> colors_;
 	std::unordered_map<ClientId, std::string> names_;
+	bool require_verified_team_routing_ = false;
 	secure::Key ticket_key_{};
 	secure::Key previous_ticket_key_{};
 	bool has_previous_ticket_key_ = false;

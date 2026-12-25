@@ -38,15 +38,16 @@ servers require reauthentication after leaving a room. Valid audio and
 team-color updates have no reply. Audio produces one type-0x81 delivery per eligible
 member, containing an 8-byte big-endian sender ID followed by the unchanged
 audio bytes. Versioned VBV1 audio also carries the sender's declared team color.
-Yellow reaches every member of the room; red/blue reaches recipients declaring
-the same color, and unknown declarations are filtered. These are cooperative
-routing hints, not access control: clients choose their own room and color,
-can impersonate another team or claim yellow, and unversioned audio is not
-team-filtered. Account tickets verify identity, not current match, team, or
-mode. Do not rely on this relay for team voice confidentiality. A secure fix
-requires an authoritative game-server source binding authenticated accounts to
-current match, mode, and team, including changes and disconnects. No such
-source is connected to this relay.
+The standalone Processor retains a legacy cooperative mode for compatibility
+ tests: yellow reaches every member of the room; red/blue reaches recipients
+ declaring the same color. Those declarations are not authorization. The
+ production environment-driven relay enables fail-closed team handling: any
+ versioned/team-bearing audio is rejected with `team_unverified` until an
+ authenticated trusted roster is attached. It never uses a client-declared team
+ as a production authorization boundary. Account tickets verify identity, not
+ current match, team, or mode. A future authoritative game-server source must
+ bind authenticated accounts to current match, mode, and team before team voice
+ can be enabled in production.
 
 An experimental in-process verified-routing path and bounded, expiring roster
 state exist for integration testing. The verified_wire_test uses two serialized
