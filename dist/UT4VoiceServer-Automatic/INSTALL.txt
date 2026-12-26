@@ -15,6 +15,13 @@ and Caddy HTTPS proxy (TCP 443) as automatic startup tasks. Caddy is downloaded
 with SHA512 verification against the release checksum file. Certificate
 issuance uses TLS-ALPN on 443; no inbound 80 rule is required.
 
+A separate SYSTEM task (UT4 Voice Server Log Cleanup) clears relay.log,
+relay-error.log, ticket_service.log, ticket_service-error.log, and the Caddy
+logs every 48 hours. Each service keeps its log file open for as long as it
+runs, so clearing it safely means briefly restarting the relay, ticket
+service, and TLS proxy (a few seconds); any players connected at that moment
+will need to reconnect.
+
 Keep the Contabo ACCEPT TCP 443 and TCP 52020 rules ABOVE the DROP rule.
 Do not expose TCP 8743. Keep your existing RDP rules.
 
