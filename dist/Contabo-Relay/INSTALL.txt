@@ -11,6 +11,8 @@ CONTABO WINDOWS VPS - UT4 VOICE RELAY
 4. Paste the SAME 64-character relay key already installed on your UT4 PC.
 5. The installer copies the server, secures the key file, opens TCP 52020,
    creates an automatic startup task, starts the relay, and verifies it listens.
+   A separate SYSTEM task truncates relay.log every 48 hours while the relay
+   continues running.
 6. In the Contabo control panel, also allow inbound TCP 52020 if a cloud
    firewall is enabled for the VPS.
 7. Copy Configure-UT4-Client.ps1 to each gaming PC and run it with PowerShell.

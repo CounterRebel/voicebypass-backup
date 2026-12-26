@@ -7,14 +7,20 @@ $port = 52020
 $installDirectory = Join-Path $env:ProgramFiles 'UT4VoiceRelay'
 $relaySource = Join-Path $PSScriptRoot 'relay_server.exe'
 $relayDestination = Join-Path $installDirectory 'relay_server.exe'
+$cleanupSource = Join-Path $PSScriptRoot 'Clear-RelayLog.ps1'
+$cleanupDestination = Join-Path $installDirectory 'Clear-RelayLog.ps1'
 $keyFile = Join-Path $installDirectory 'relay-key.txt'
 $launcherFile = Join-Path $installDirectory 'Start-Relay.ps1'
 $logFile = Join-Path $installDirectory 'relay.log'
 $taskName = 'UT4 Voice Relay'
+$logCleanupTaskName = 'UT4 Voice Relay Log Cleanup'
 $firewallRuleName = 'UT4 Voice Relay TCP 52020'
 
 if (-not (Test-Path -LiteralPath $relaySource)) {
 	throw "relay_server.exe must be in the same folder as this installer."
+}
+if (-not (Test-Path -LiteralPath $cleanupSource)) {
+	throw "Clear-RelayLog.ps1 must be in the same folder as this installer."
 }
 
 Write-Host 'Enter the existing 64-character relay key used by both UT4 clients.' -ForegroundColor Cyan
@@ -34,6 +40,7 @@ if ($relayKey -notmatch '^[0-9A-Fa-f]{64}$') {
 
 New-Item -ItemType Directory -Path $installDirectory -Force | Out-Null
 Copy-Item -LiteralPath $relaySource -Destination $relayDestination -Force
+Copy-Item -LiteralPath $cleanupSource -Destination $cleanupDestination -Force
 [IO.File]::WriteAllText($keyFile, $relayKey, [Text.Encoding]::ASCII)
 $relayKey = $null
 
@@ -63,6 +70,10 @@ $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccou
 $settings = New-ScheduledTaskSettingsSet -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero)
 Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
 Start-ScheduledTask -TaskName $taskName
+
+$cleanupAction = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -ExecutionPolicy Bypass -File "{0}" -LogPath "{1}"' -f $cleanupDestination, $logFile)
+$cleanupTrigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddHours(48) -RepetitionInterval (New-TimeSpan -Hours 48) -RepetitionDuration (New-TimeSpan -Days 3650)
+Register-ScheduledTask -TaskName $logCleanupTaskName -Action $cleanupAction -Trigger $cleanupTrigger -Principal $principal -Settings $settings -Force | Out-Null
 
 $listener = $null
 for ($attempt = 0; $attempt -lt 10 -and -not $listener; $attempt++) {
