@@ -715,9 +715,14 @@ private:
 	}
 
 	void remove(ClientId id, Client& client, bool notify) {
-		if (observer_roster_ && client.is_observer && client.authenticated) {
-			ObserverSnapshot(*observer_roster_).disconnected();
+		if (client.is_observer) {
+			// The slot is reserved at accept() time, before authentication completes,
+			// so it must be released here even if the observer never authenticated
+			// (bad/expired ticket, key mismatch, etc.) -- otherwise a single failed
+			// observer connection attempt would permanently lock out the real observer
+			// until the relay process is restarted.
 			observer_slot_taken_ = false;
+			if (observer_roster_ && client.authenticated) ObserverSnapshot(*observer_roster_).disconnected();
 		}
 		protocol::Outcome outcome = processor_.disconnect(id);
 		if (outcome.status != protocol::Status::ok && outcome.status != protocol::Status::not_joined)

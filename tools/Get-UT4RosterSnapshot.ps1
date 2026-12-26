@@ -125,6 +125,24 @@ function Compare-NetworkLoad($Endpoint, [string[]]$Lines) {
 	if ($trackedEndpoint -ceq ($Endpoint.host.ToLowerInvariant() + ':' + $Endpoint.port)) { return 'match' }
 	return 'mismatch'
 }
+function Get-ObserverRoom($Endpoint) {
+	# Mirrors stub_sdk/match_room.h's room derivation exactly: "M" followed by
+	# the lowercase host:port endpoint, hex-encoded one byte at a time. Using
+	# the same algorithm against the same live connection endpoint is what
+	# lets an observer report to the identical relay room a real player's
+	# game-side Vivox stub already joins -- nothing here is independently
+	# invented, it is a second reader of the one piece of ground truth
+	# (the current server connection) that both paths already observe.
+	if ($null -eq $Endpoint) { return $null }
+	$text = $Endpoint.host.ToLowerInvariant() + ':' + $Endpoint.port
+	if ($text.Length -lt 1 -or $text.Length -gt 30) { return $null }
+	$builder = [Text.StringBuilder]::new()
+	[void]$builder.Append('M')
+	foreach ($byte in [Text.Encoding]::ASCII.GetBytes($text)) {
+		[void]$builder.AppendFormat('{0:x2}', $byte)
+	}
+	return $builder.ToString()
+}
 function Read-Roster {
 	$engine = $modules['UE4-Engine-Win64-Shipping.dll']
 	$mcp = $modules['UE4-OnlineSubsystemMcp-Win64-Shipping.dll']
@@ -141,7 +159,7 @@ function Read-Roster {
 			$connectionCode = [BitConverter]::ToInt32($reader.Read($connection + 0x124, 4), 0)
 			if ($connectionCode -lt 0 -or $connectionCode -gt 3) { throw 'Invalid server connection state.' }
 			$connectionState = @('invalid', 'closed', 'pending', 'open')[$connectionCode]
-			if ($CompareGameLog -and $connectionState -eq 'open') { $endpoint = Read-ConnectionEndpoint $connection }
+			if ($connectionState -eq 'open') { $endpoint = Read-ConnectionEndpoint $connection }
 		}
 	}
 	$state = Read-Pointer ($world + 0xF8)
@@ -226,7 +244,10 @@ try {
 		$lines = @(Get-Content -LiteralPath $CompareGameLog -ErrorAction Stop)
 		$result.lastNetworkLoadComparison = Compare-NetworkLoad $second.endpoint $lines
 	}
-	if ($IncludeAccountIds) { $result.players = @($second.players) }
+	if ($IncludeAccountIds) {
+		$result.players = @($second.players)
+		$result.room = Get-ObserverRoom $second.endpoint
+	}
 	[pscustomobject]$result | ConvertTo-Json -Depth 4 -Compress
 } finally {
 	$reader.Dispose()

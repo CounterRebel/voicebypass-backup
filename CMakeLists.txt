@@ -26,6 +26,8 @@ endif()
 set_target_properties(voice_client_gui_installer PROPERTIES OUTPUT_NAME UT4VoiceClient-GUI-Installer)
 add_executable(relay_server relay/server.cpp)
 add_executable(ticket_service ticket_service/main.cpp)
+add_executable(observer_client tools/observer_client.cpp)
+target_link_libraries(observer_client PRIVATE ws2_32 bcrypt crypt32)
 
 enable_testing()
 add_executable(ticket_service_config_test ticket_service/config_test.cpp)

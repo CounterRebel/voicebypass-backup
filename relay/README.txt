@@ -140,6 +140,25 @@ that replication is current. Do not use its output as
 relay authorization or as evidence of immediate team-switch revocation. Run
 `pwsh -NoProfile -File tools\Test-UT4RosterSnapshot.ps1` for synthetic bot and
 identity regression tests; these do not verify a real game server.
+With -IncludeAccountIds, the script also derives a `room` field using the exact
+same "M" + hex(lowercase("host:port")) algorithm as stub_sdk\match_room.h,
+computed from the live connection endpoint already read from game memory --
+so a reporting process never needs a separate game log file to know which
+relay room its snapshot belongs to.
+
+tools\observer_client.cpp is a reference implementation of the trusted
+observer process described above: it authenticates to VIVOX_OBSERVER_PORT with
+a cached enrolled ticket, samples Get-UT4RosterSnapshot.ps1 on its own timer
+(independent of the relay's 2-second challenge deadline), and answers each
+challenge with the most recent sample still within --max-sample-age-ms. It
+refuses to start unless VIVOX_OBSERVER_ACKNOWLEDGE_DIAGNOSTIC_SOURCE=1 is set,
+since the roster reader it depends on is the same reverse-engineered,
+hash-pinned memory probe described above, and using it to drive production
+voice routing is an operator decision, not a default. It must run under a
+Windows account dedicated to it alone: it shares the same per-user DPAPI
+ticket cache as voice_login.exe, so running it alongside an actively-used
+player account on the same Windows user would overwrite that player's cached
+credentials.
 
 Packet metadata refreshes the sender's
 color for mid-match team switches. Type 0x82 contains exactly the

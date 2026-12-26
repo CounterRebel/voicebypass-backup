@@ -6,7 +6,7 @@ $errors = $null
 $source = Join-Path $PSScriptRoot 'Get-UT4RosterSnapshot.ps1'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($source, [ref]$tokens, [ref]$errors)
 if ($errors.Count -ne 0) { throw 'Roster diagnostic has syntax errors.' }
-foreach ($name in @('Read-Pointer', 'Read-ConnectionEndpoint', 'Compare-NetworkLoad', 'Read-Roster')) {
+foreach ($name in @('Read-Pointer', 'Read-ConnectionEndpoint', 'Compare-NetworkLoad', 'Get-ObserverRoom', 'Read-Roster')) {
 	$function = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
 	if ($null -eq $function) { throw "Missing diagnostic function: $name" }
 	Invoke-Expression $function.Extent.Text
@@ -44,6 +44,15 @@ function Set-Fixture {
 	Write-Pointer ($driver + 0x70) $connection
 	Write-Pointer ($connection + 0x58) $driver
 	Write-Bytes ($connection + 0x124) ([BitConverter]::GetBytes([int]3))
+	# Endpoint memory is read whenever the connection is open (not only when
+	# comparing against a game log), so every fixture needs valid host/port
+	# bytes, matching the dedicated network-load comparison test below.
+	$hostText = 'example.test' + [char]0
+	Write-Pointer ($connection + 0xB0) 0x3900000
+	Write-Bytes ($connection + 0xB8) ([BitConverter]::GetBytes([int]$hostText.Length))
+	Write-Bytes ($connection + 0xBC) ([BitConverter]::GetBytes([int]$hostText.Length))
+	Write-Bytes ($connection + 0xC0) ([BitConverter]::GetBytes([int]7777))
+	Write-Bytes 0x3900000 ([Text.Encoding]::Unicode.GetBytes($hostText))
 	Write-Pointer ($world + 0xF8) $state
 	Write-Pointer ($state + 0x3A0) $data
 	Write-Bytes ($state + 0x3A8) ([BitConverter]::GetBytes([int]3))
@@ -132,6 +141,14 @@ Write-Bytes (0x3900000 + ($hostText.Length - 1) * 2) ([byte[]]@(1, 0))
 Expect-Error 'Invalid connection URL host terminator.'
 $CompareGameLog = ''
 Write-Output 'PASS: private connection and network-load comparison.'
+
+Set-Fixture
+$observerRoom = Get-ObserverRoom (Read-Roster).endpoint
+$expectedRoom = 'M' + (([Text.Encoding]::ASCII.GetBytes('example.test:7777') | ForEach-Object { '{0:x2}' -f $_ }) -join '')
+if ($observerRoom -cne $expectedRoom) { throw 'Observer room did not match stub_sdk/match_room.h''s derivation.' }
+if ($null -ne (Get-ObserverRoom $null)) { throw 'A missing endpoint produced an observer room.' }
+if ($null -ne (Get-ObserverRoom ([pscustomobject]@{ host = ('a' * 26); port = 7777 }))) { throw 'An oversized endpoint produced an observer room.' }
+Write-Output 'PASS: observer room derivation matches the game-side algorithm.'
 
 Set-Fixture
 Write-Pointer (0x3302000 + 0x3E8) 0x3502000
