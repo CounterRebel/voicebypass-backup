@@ -8,7 +8,8 @@ $data = Join-Path $env:ProgramData 'UT4VoiceServer'
 $hostName = '45-66-136-15.sslip.io'
 $tasks = @('UT4 Voice Relay', 'UT4 Voice Ticket Service', 'UT4 Voice Ticket Service TLS Proxy')
 $logCleanupTaskName = 'UT4 Voice Server Log Cleanup'
-foreach ($name in @('relay_server.exe', 'ticket_service.exe', 'Manage-VoiceBans.ps1', 'Rotate-VoiceServerKeys.ps1', 'Clear-VoiceServerLogs.ps1')) {
+$keyRotationTaskName = 'UT4 Voice Server Key Rotation'
+foreach ($name in @('relay_server.exe', 'ticket_service.exe', 'Manage-VoiceBans.ps1', 'Rotate-VoiceServerKeys.ps1', 'Auto-RotateVoiceServerKeys.ps1', 'Clear-VoiceServerLogs.ps1')) {
 	if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot $name))) { throw "Missing bundled $name. Extract the complete ZIP first." }
 }
 New-Item -ItemType Directory -Path $root,$data -Force | Out-Null
@@ -33,7 +34,7 @@ foreach ($task in $tasks) {
 	if (Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue) { Stop-ScheduledTask -TaskName $task }
 }
 Start-Sleep -Seconds 2
-foreach ($name in @('relay_server.exe', 'ticket_service.exe', 'Manage-VoiceBans.ps1', 'Rotate-VoiceServerKeys.ps1', 'Clear-VoiceServerLogs.ps1')) { Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $root $name) -Force }
+foreach ($name in @('relay_server.exe', 'ticket_service.exe', 'Manage-VoiceBans.ps1', 'Rotate-VoiceServerKeys.ps1', 'Auto-RotateVoiceServerKeys.ps1', 'Clear-VoiceServerLogs.ps1')) { Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $root $name) -Force }
 $caddy = Join-Path $root 'caddy.exe'
 if (-not (Test-Path -LiteralPath $caddy)) {
 	$base = 'https://github.com/caddyserver/caddy/releases/download/v2.8.4'
@@ -112,6 +113,10 @@ $logCleanupArguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}\Clear-Voic
 $logCleanupAction = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $logCleanupArguments
 $logCleanupTrigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddHours(48) -RepetitionInterval (New-TimeSpan -Hours 48) -RepetitionDuration (New-TimeSpan -Days 3650)
 Register-ScheduledTask -TaskName $logCleanupTaskName -Action $logCleanupAction -Trigger $logCleanupTrigger -Principal $principal -Settings $settings -Force | Out-Null
+$keyRotationArguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}\Auto-RotateVoiceServerKeys.ps1" -RotationIntervalDays 30 -GracePeriodHours 48' -f $root
+$keyRotationAction = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $keyRotationArguments
+$keyRotationTrigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddDays(1).AddHours(1) -RepetitionInterval (New-TimeSpan -Days 1) -RepetitionDuration (New-TimeSpan -Days 3650)
+Register-ScheduledTask -TaskName $keyRotationTaskName -Action $keyRotationAction -Trigger $keyRotationTrigger -Principal $principal -Settings $settings -Force | Out-Null
 foreach ($port in @(52020,8743,443)) {
 	$listener = $null
 	for ($attempt=0; $attempt -lt 20 -and -not $listener; $attempt++) {
@@ -136,4 +141,5 @@ Write-Host 'Relay and ticket service installed; trusted HTTPS verified. No key e
 Write-Host "Endpoint: https://$hostName/enroll"
 Write-Host "Logs: $data"
 Write-Host 'Now test TCP 52020 from the gaming PC and use the UPDATED UT4VoiceClient-GUI package.'
-Write-Host 'Run Rotate-VoiceServerKeys.ps1 periodically (or after a suspected leak) to rotate the relay and ticket keys without downtime.'
+Write-Host 'Relay and ticket keys rotate automatically every 30 days with a 48-hour compatibility window.'
+Write-Host 'Rotate-VoiceServerKeys.ps1 remains available for an immediate manual rotation after a suspected leak.'

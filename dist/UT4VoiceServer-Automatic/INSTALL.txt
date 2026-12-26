@@ -22,6 +22,13 @@ runs, so clearing it safely means briefly restarting the relay, ticket
 service, and TLS proxy (a few seconds); any players connected at that moment
 will need to reconnect.
 
+Another daily SYSTEM maintenance task (UT4 Voice Server Key Rotation) rotates
+the relay transport key and ticket-signing key every 30 days. The previous
+keys remain valid for 48 hours so enrolled clients can reconnect and receive
+the new credentials; the task then finalizes the rotation automatically.
+Rotate-VoiceServerKeys.ps1 remains available for an immediate manual rotation
+after a suspected key leak.
+
 Keep the Contabo ACCEPT TCP 443 and TCP 52020 rules ABOVE the DROP rule.
 Do not expose TCP 8743. Keep your existing RDP rules.
 
