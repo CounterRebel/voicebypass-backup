@@ -49,6 +49,7 @@ if ($Finalize) {
 	}
 	Remove-Item -LiteralPath $relayKeyPrevious,$ticketKeyPrevious -Force -ErrorAction SilentlyContinue
 	Restart-VoiceTask -TaskName 'UT4 Voice Relay' -Port 52020 -ExePath $relayPath
+	Restart-VoiceTask -TaskName 'UT4 Voice Ticket Service' -Port 8743 -ExePath $ticketPath
 	Write-Host 'Rotation finalized. The previous relay and ticket keys no longer authenticate; only the current keys are accepted.' -ForegroundColor Green
 	return
 }
