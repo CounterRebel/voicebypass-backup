@@ -25,10 +25,10 @@ function Get-VoicePresence([string[]]$AccountIds) {
 function Get-VoiceMatchPresence([string[]]$AccountIds) {
  if ($script:friendMatchMissing) { return @{} }
  $openSlots = if ($script:friendMatchFull) { 0 } else { 2 }
- return @{ '11111111111111111111111111111111' = [pscustomobject]@{ Id = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'; Address = '203.0.113.8'; Port = 7777; ServerName = 'Fixture Match'; OpenPublicPlayers = $openSlots; OpenPrivatePlayers = 0; IsFull = ($openSlots -eq 0); AllowJoinInProgress = $true } }
+ return @{ '11111111111111111111111111111111' = [pscustomobject]@{ Id = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'; Address = '203.0.113.8'; Port = 7777; ServerName = 'Fixture Match'; OpenPublicPlayers = $openSlots; OpenPrivatePlayers = 0; IsFull = ($openSlots -eq 0); AllowJoinInProgress = $true; TrustLevel = 1 } }
 }
 function Confirm-VoiceFriendMatchJoin([string]$FriendName, $Match, $Owner) { throw 'Join must not request confirmation.' }
-function Invoke-VoiceFriendJoinRegistration([string]$Username, [string]$Password, [string]$ServerId) { $script:joinedSession = $ServerId }
+function Invoke-VoiceFriendJoinRequest([string]$Username, [string]$Password, [string]$ServerId) { $script:joinedSession = $ServerId }
 function Send-VoiceJoinCommand([string]$Address, [int]$Port, [string]$FriendId) { $script:joinAddress = Get-VoiceJoinCommand $Address $Port $FriendId }
 $script:joinedSession = $null
 $script:joinAddress = $null

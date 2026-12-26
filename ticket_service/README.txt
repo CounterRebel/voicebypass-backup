@@ -185,8 +185,9 @@ match and double-click, press Enter, or click "Join Friend's Match" to connect
 UT4 to that server without a confirmation prompt; UT4 must be running. If the
 friend has no match, the footer says "<name> is not in a match"; if the match has no open
 public or private slots, it says "The match with <name> is full." The client refreshes that
-friend's match data, registers the join with the master server, then sends the
-game's server-connect command with the friend's account ID for hub match placement.
+friend's match data, sends a best-effort join request to the master server, then
+sends the game's server-connect command with the friend's account ID for hub match
+placement. The endpoint does not confirm eligibility or guarantee entry.
 The hub controls whether placement succeeds; the friend may have moved or the match
 may have become unavailable. If either source fails and the other does not
 confirm presence, it displays "Unknown"; absence from the match list alone

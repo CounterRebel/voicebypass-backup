@@ -258,16 +258,19 @@ function Get-VoiceFriends([string]$Username, [string]$Password) {
 		$parsedFriends = ConvertFrom-Json -InputObject $json
 		$friends = @($parsedFriends)
 		if ($friends.Count -gt 1000) { throw 'Master server returned too many friends.' }
-		$ids = @{}; $records = @()
+		$ids = @{}; $ambiguousIds = @{}; $records = @()
 		foreach ($friend in $friends) {
 			$id = [string]$friend.accountId
 			$status = [string]$friend.status
 			$direction = [string]$friend.direction
-			if ($id -notmatch '^[0-9a-fA-F]{32}$' -or $status -cnotin @('ACCEPTED','PENDING') -or $direction -cnotin @('INBOUND','OUTBOUND') -or $ids.ContainsKey($id)) { throw 'Master server returned an invalid friend record.' }
-			$ids[$id] = $true
-			$records += [pscustomobject]@{ Id = $id; Status = $status; Direction = $direction }
+			if ($id -notmatch '^[0-9a-fA-F]{32}$' -or $status -cnotin @('ACCEPTED','PENDING') -or $direction -cnotin @('INBOUND','OUTBOUND')) { continue }
+			$key = $id.ToLowerInvariant()
+			if ($ids.ContainsKey($key)) { $ambiguousIds[$key] = $true; continue }
+			$ids[$key] = $true
+			$records += [pscustomobject]@{ Id = $key; Status = $status; Direction = $direction }
 		}
-		$names = @{}
+		$records = @($records | Where-Object { -not $ambiguousIds.ContainsKey($_.Id) })
+		$names = @{}; $ambiguousNames = @{}
 		for ($offset = 0; $offset -lt $records.Count; $offset += 50) {
 			$end = [Math]::Min($offset + 49, $records.Count - 1)
 			$query = ($records[$offset..$end] | ForEach-Object { 'accountId=' + $_.Id }) -join '&'
@@ -276,12 +279,14 @@ function Get-VoiceFriends([string]$Username, [string]$Password) {
 			$parsedAccounts = ConvertFrom-Json -InputObject $json
 			foreach ($entry in @($parsedAccounts)) {
 				$id = [string]$entry.id; $name = [string]$entry.displayName
-				if (-not $ids.ContainsKey($id) -or $names.ContainsKey($id) -or [string]::IsNullOrWhiteSpace($name) -or $name.Length -gt 256) { throw 'Master server returned an invalid account record.' }
-				$names[$id] = $name
+				$key = $id.ToLowerInvariant()
+				if (-not $ids.ContainsKey($key) -or [string]::IsNullOrWhiteSpace($name) -or $name.Length -gt 256) { continue }
+				if ($names.ContainsKey($key)) { $names.Remove($key); $ambiguousNames[$key] = $true; continue }
+				if (-not $ambiguousNames.ContainsKey($key)) { $names[$key] = $name }
 			}
 		}
 		$result = foreach ($record in $records) {
-			if (-not $names.ContainsKey($record.Id)) { throw 'Master server did not return every friend display name.' }
+			if (-not $names.ContainsKey($record.Id) -or $ambiguousNames.ContainsKey($record.Id)) { continue }
 			$state = if ($record.Status -ceq 'ACCEPTED') { 'Friend' } elseif ($record.Direction -ceq 'INBOUND') { 'Incoming request' } else { 'Outgoing request' }
 			[pscustomobject]@{ Id = $record.Id; Name = $names[$record.Id]; Status = $state }
 		}
@@ -315,7 +320,7 @@ function Get-VoicePresence([string[]]$AccountIds) {
 		$batch = @($AccountIds[$offset..$end])
 		$requested = @{}
 		foreach ($id in $batch) {
-			if ($id -notmatch '^[0-9a-fA-F]{32}$' -or $requested.ContainsKey($id.ToLowerInvariant())) { throw 'The friend list contains invalid or duplicate account IDs.' }
+			if ($id -notmatch '^[0-9a-fA-F]{32}$') { continue }
 			$requested[$id.ToLowerInvariant()] = $true
 		}
 		$result = Invoke-VoicePresenceHelper $helper ($batch -join ',')
@@ -326,10 +331,7 @@ function Get-VoicePresence([string[]]$AccountIds) {
 		}
 		foreach ($line in @($result.Output)) {
 			$id = ([string]$line).Trim().ToLowerInvariant()
-			if ($id -notmatch '^[0-9a-f]{32}$' -or -not $requested.ContainsKey($id) -or $online.ContainsKey($id)) {
-				throw 'The relay returned an invalid or unexpected presence response.'
-			}
-			$online[$id] = $true
+			if ($id -match '^[0-9a-f]{32}$' -and $requested.ContainsKey($id)) { $online[$id] = $true }
 		}
 	}
 	return $online
@@ -340,26 +342,27 @@ function Get-VoiceMatchPresence([string[]]$AccountIds) {
 	if ($AccountIds.Count -eq 0) { return $inMatch }
 	$requested = @{}
 	foreach ($id in $AccountIds) {
-		if ($id -notmatch '^[0-9a-fA-F]{32}$' -or $requested.ContainsKey($id.ToLowerInvariant())) { throw 'The friend list contains invalid or duplicate account IDs.' }
-		$requested[$id.ToLowerInvariant()] = $true
+		if ($id -match '^[0-9a-fA-F]{32}$') { $requested[$id.ToLowerInvariant()] = $true }
 	}
 	$json = Invoke-FriendsRequest 'GET' '/ut/api/matchmaking/session/matchMakingRequest' '' ''
 	if (-not $json.TrimStart().StartsWith('[')) { throw 'Master server returned an invalid match response.' }
 	$serverList = ConvertFrom-Json -InputObject $json
 	if ($serverList.Count -gt 1000) { throw 'Master server returned too many matches.' }
+	$ambiguous = @{}
 	foreach ($match in $serverList) {
 		$matchingPlayers = @{}
+		$validListing = $true
 		foreach ($field in @('publicPlayers', 'privatePlayers')) {
 			$players = $match.$field
-			if ($null -eq $players -or $players -isnot [array]) { throw 'Master server returned an invalid match player list.' }
+			if ($null -eq $players -or $players -isnot [array]) { $validListing = $false; break }
 			foreach ($id in $players) {
 				$accountId = [string]$id
-				if ($accountId -notmatch '^[0-9a-fA-F]{32}$') { throw 'Master server returned an invalid match player ID.' }
+				if ($accountId -notmatch '^[0-9a-fA-F]{32}$') { continue }
 				$key = $accountId.ToLowerInvariant()
 				if ($requested.ContainsKey($key)) { $matchingPlayers[$key] = $true }
 			}
 		}
-		if ($matchingPlayers.Count -eq 0) { continue }
+		if (-not $validListing -or $matchingPlayers.Count -eq 0) { continue }
 		$serverId = [string]$match.id
 		$address = [string]$match.serverAddress
 		$port = 0
@@ -371,10 +374,16 @@ function Get-VoiceMatchPresence([string[]]$AccountIds) {
 			$parsedAddress.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetwork -or
 			-not [int]::TryParse([string]$match.serverPort, [ref]$port) -or $port -lt 1 -or $port -gt 65535 -or
 			-not [int]::TryParse([string]$match.openPublicPlayers, [ref]$openPublicPlayers) -or $openPublicPlayers -lt 0 -or
-			-not [int]::TryParse([string]$match.openPrivatePlayers, [ref]$openPrivatePlayers) -or $openPrivatePlayers -lt 0) {
-			throw 'Master server returned invalid join information for a friend match.'
+			-not [int]::TryParse([string]$match.openPrivatePlayers, [ref]$openPrivatePlayers) -or $openPrivatePlayers -lt 0 -or
+			$null -eq $match.allowJoinInProgress -or $match.allowJoinInProgress -isnot [bool]) { continue }
+		$trustLevel = $null
+		if ($match.attributes -and $null -ne $match.attributes.UT_SERVERTRUSTLEVEL_i) {
+			$parsedTrust = 0
+			if ([int]::TryParse([string]$match.attributes.UT_SERVERTRUSTLEVEL_i, [ref]$parsedTrust)) { $trustLevel = $parsedTrust }
 		}
 		foreach ($key in $matchingPlayers.Keys) {
+			if ($ambiguous.ContainsKey($key)) { continue }
+			if ($inMatch.ContainsKey($key)) { $inMatch.Remove($key); $ambiguous[$key] = $true; continue }
 			$inMatch[$key] = [pscustomobject]@{
 				Id = $serverId.ToLowerInvariant()
 				Address = $parsedAddress.ToString()
@@ -384,13 +393,14 @@ function Get-VoiceMatchPresence([string[]]$AccountIds) {
 				OpenPrivatePlayers = $openPrivatePlayers
 				IsFull = (($openPublicPlayers + $openPrivatePlayers) -eq 0)
 				AllowJoinInProgress = [bool]$match.allowJoinInProgress
+				TrustLevel = $trustLevel
 			}
 		}
 	}
 	return $inMatch
 }
 
-function Invoke-VoiceFriendJoinRegistration([string]$Username, [string]$Password, [string]$ServerId) {
+function Invoke-VoiceFriendJoinRequest([string]$Username, [string]$Password, [string]$ServerId) {
 	if ($ServerId -notmatch '^[0-9a-fA-F]{32}$') { throw 'The selected match has an invalid session ID.' }
 	$basic = 'Basic MzRhMDJjZjhmNDQxNGUyOWIxNTkyMTg3NmRhMzZmOWE6ZGFhZmJjY2M3Mzc3NDUwMzlkZmZlNTNkOTRmYzc2Y2Y='
 	$body = 'grant_type=password&username=' + [uri]::EscapeDataString($Username) + '&password=' + [uri]::EscapeDataString($Password)
@@ -547,7 +557,7 @@ public class VoiceFriendsButton : Button {
 	$list = New-Object VoiceFriendsListView
 	$list.View = 'Details'; $list.FullRowSelect = $true; $list.MultiSelect = $false; $list.Dock = 'Fill'
 	$list.BackColor = [Drawing.Color]::FromArgb(20, 23, 28); $list.ForeColor = [Drawing.Color]::White
-	$null = $list.Columns.Add('Name', 220); $null = $list.Columns.Add('Relationship', 190); $null = $list.Columns.Add('Presence', 190)
+	$null =	$list.Columns.Add('Name', 210); $null = $list.Columns.Add('Relationship', 160); $null = $list.Columns.Add('Presence', 150); $null = $list.Columns.Add('Server trust', 100)
 	$art = New-Object Windows.Forms.PictureBox; $art.Name = 'ArtworkImage'; $art.Visible = $false
 	$bottom = New-Object Windows.Forms.Panel; $bottom.Name = 'FriendsActions'; $bottom.Dock = 'Bottom'; $bottom.Height = 105; $bottom.BackColor = [Drawing.Color]::FromArgb(20, 23, 28)
 	$refresh = New-Object VoiceFriendsButton; $refresh.Text = 'Refresh'; $refresh.SetBounds(10, 7, 100, 28)
@@ -586,7 +596,7 @@ public class VoiceFriendsButton : Button {
 				return
 			}
 			$username = Get-SavedFriendsCredential 'username'; $password = Get-SavedFriendsCredential 'password'
-			$null = Invoke-VoiceFriendJoinRegistration $username $password $match.Id
+			$null = Invoke-VoiceFriendJoinRequest $username $password $match.Id
 			Send-VoiceJoinCommand $match.Address $match.Port $friend.Id
 		} catch {
 			if ($_.Exception.Message -match 'HTTP 404') { $label.Text = "`"$($friend.Name)`" is not in a match." }
@@ -630,8 +640,9 @@ public class VoiceFriendsButton : Button {
 				$friendId = $friend.Id.ToLowerInvariant()
 				$friendMatch = if ($matchPresence.ContainsKey($friendId)) { $matchPresence[$friendId] } else { $null }
 				$relayStatus = if ($friend.Status -cne 'Friend') { 'N/A' } elseif ($friendMatch) { 'Online (In Match)' } elseif ($presence.ContainsKey($friendId)) { 'Online (Voice Client)' } elseif ($presenceErrors.Count -gt 0) { 'Unknown' } else { 'Offline' }
+				$trustStatus = if (-not $friendMatch) { 'N/A' } elseif ($null -eq $friendMatch.TrustLevel) { 'Unknown' } elseif ($friendMatch.TrustLevel -eq 0) { 'Epic-trusted' } elseif ($friendMatch.TrustLevel -eq 1) { 'Trusted' } else { 'Level ' + $friendMatch.TrustLevel }
 				$item.Tag = [pscustomobject]@{ Friend = $friend; Match = $friendMatch }
-				$null = $item.SubItems.Add($relayStatus); $null = $list.Items.Add($item)
+				$null = $item.SubItems.Add($relayStatus); $null = $item.SubItems.Add($trustStatus); $null = $list.Items.Add($item)
 			}
 			if ($presenceErrors.Count -gt 0) { $label.Text = 'Some presence information is unavailable.' }
 			elseif ($data.Friends.Count -eq 0) { $label.Text = 'No friends found.' }

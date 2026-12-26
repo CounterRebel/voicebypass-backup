@@ -22,9 +22,10 @@ voice-only presence is not yet available through the launcher. Use Alt+Tab to
 reach the window while playing. The launcher must stay open for the window's
 session; when the launch setting is Close, it minimizes instead while friends
 are enabled. To join an advertised joinable friend, start UT4, select the
-friend, and choose Join Friend's Match. The launcher registers the join and
-sends the command to the selected game window; this does not guarantee entry.
-If the handoff fails or is interrupted, check the game before retrying.
+friend, and choose Join Friend's Match. The client sends a best-effort join
+request to the master server and then injects the console command into the
+selected game window; the endpoint does not confirm eligibility or guarantee
+entry. If the handoff fails or is interrupted, check the game before retrying.
 Other launcher features, such as its server browser, belong to the separate
 community launcher. The addon integration remains under development.
 
@@ -37,8 +38,9 @@ several critical usability fixes:
   path.
 - Push-to-talk behavior has been corrected so the mic is not forced open and the
   client honors the actual PTT state.
-- Match-room and team-color routing uses client-declared state for cooperating
-  clients; it does not enforce team confidentialwwwdity against modified clients.
+- Match-room and team-color routing uses the trusted observer roster when the
+  operator enables it, and fails closed when that roster is absent or stale.
+  Legacy client-declared routing remains limited to the test-only compatibility path.
 - In-game per-player mute is supported through the Vivox-compatible request
   path; the participant-mute request now succeeds and suppresses only that
   player's playback locally.
@@ -95,10 +97,10 @@ password and must not be committed to source control, posted publicly, or sent
 through an unsecured channel. If the key is exposed, generate a new one and
 restart the relay and all clients.
 
-Team and match claims are not verified by the relay. Account authentication
-proves neither match membership nor team, and a modified client can listen to
-another team's audio. Do not use team voice for confidential information.
-See `relay\README.txt` for the missing trusted game-server authority.
+Team and match claims are verified only when an operator deploys the trusted
+observer roster. Without that roster, production team routing fails closed;
+legacy client-declared routing is limited to the test-only compatibility path.
+See `relay\README.txt` for the trusted observer-roster deployment model and its limitations.
 
 ## Building
 
