@@ -71,7 +71,7 @@ $settings = New-ScheduledTaskSettingsSet -RestartCount 3 -RestartInterval (New-T
 Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
 Start-ScheduledTask -TaskName $taskName
 
-$cleanupAction = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -ExecutionPolicy Bypass -File "{0}" -LogPath "{1}"' -f $cleanupDestination, $logFile)
+$cleanupAction = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -ExecutionPolicy Bypass -File "{0}" -LogPath "{1}" -TaskName "{2}" -ProcessName "relay_server"' -f $cleanupDestination, $logFile, $taskName)
 $cleanupTrigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddHours(48) -RepetitionInterval (New-TimeSpan -Hours 48) -RepetitionDuration (New-TimeSpan -Days 3650)
 Register-ScheduledTask -TaskName $logCleanupTaskName -Action $cleanupAction -Trigger $cleanupTrigger -Principal $principal -Settings $settings -Force | Out-Null
 
