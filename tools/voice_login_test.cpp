@@ -28,6 +28,7 @@ std::string enrollment_response;
 std::string expected_ticket;
 std::string expected_login_body = "grant_type=password&username=test-user&password=test-password";
 int exchange_count = 0;
+bool enrollment_banned = false;
 
 void check(bool value, const char* text) {
 	std::printf("%s: %s\n", value ? "PASS" : "FAIL", text);
@@ -60,6 +61,11 @@ bool test_https_post(const std::wstring&, INTERNET_PORT, const std::wstring& pat
 	check(path == L"/enroll" && body == "{\"exchange_code\":\"enroll-code\"}",
 		"voice enrollment redeems its own exchange code");
 	if (!record("enroll", error)) return false;
+	if (enrollment_banned) {
+		response = "{\"error\":\"convergence_banned\"}";
+		error = "server returned HTTP 403";
+		return false;
+	}
 	response = enrollment_response;
 	return true;
 }
@@ -126,6 +132,15 @@ int main() {
 	check(voice_relay::TicketStore::load(bytes, error, game_exchange_code_path()) &&
 		std::string(bytes.begin(), bytes.end()) == "game-code", "game login caches its separate exchange code");
 
+	enrollment_banned = true;
+	reset();
+	error.clear();
+	check(!refresh_login(L"test.invalid", "Basic test", error) &&
+		error == "account is banned from Convergence voice" &&
+		calls == std::vector<std::string>{"login", "enrollment-code", "enroll"},
+		"a banned account cannot refresh voice or game credentials");
+	enrollment_banned = false;
+
 	HANDLE running_game = CreateEventW(nullptr, TRUE, FALSE, nullptr);
 	reset();
 	error.clear();
@@ -133,6 +148,12 @@ int main() {
 		RenewalWaitResult::renewed, "running game triggers ticket renewal after the configured interval");
 	check(calls == std::vector<std::string>{"login", "enrollment-code", "enroll"},
 		"background renewal refreshes relay credentials without minting another game login code");
+	reset();
+	enrollment_banned = true;
+	check(wait_and_renew_ticket(running_game, 1, L"test.invalid", "Basic test", error) ==
+		RenewalWaitResult::account_banned,
+		"background renewal reports a newly banned account distinctly");
+	enrollment_banned = false;
 	reset();
 	check(SetEvent(running_game) != FALSE && wait_and_renew_ticket(running_game, 1, L"test.invalid", "Basic test", error) ==
 		RenewalWaitResult::process_exited && calls.empty(), "game exit stops renewal without another login request");

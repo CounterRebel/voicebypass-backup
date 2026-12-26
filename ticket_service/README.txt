@@ -30,8 +30,9 @@ The configuration endpoint exposes no OAuth secret. It lets the launcher verify
 the actual deployed OAuth client id, relay-key provisioning, and ticket lifetime
 before minting an enrollment code. The status endpoint grants no relay or game
 access. It only verifies the signed account identity and checks the same
-voice-bans.txt used by the relay, allowing the official Convergence launcher to
-remove a newly banned active session.
+voice-bans.txt used by the relay. Both supported Convergence launch paths refuse
+a banned account before launch and close an active game after the next
+ticket-renewal check.
 
 How a ticket gets issued, end to end
 -------------------------------------

@@ -584,7 +584,7 @@ bool renew_ticket_only(const std::wstring& master_host, const std::string& basic
 	return renewed;
 }
 
-enum class RenewalWaitResult { process_exited, renewed, renewal_failed, wait_failed };
+enum class RenewalWaitResult { process_exited, renewed, account_banned, renewal_failed, wait_failed };
 
 RenewalWaitResult wait_and_renew_ticket(HANDLE process, DWORD interval_ms, const std::wstring& master_host,
 	const std::string& basic_auth, std::string& error) {
@@ -594,8 +594,9 @@ RenewalWaitResult wait_and_renew_ticket(HANDLE process, DWORD interval_ms, const
 		error = "waiting for UT4 failed (error " + std::to_string(GetLastError()) + ")";
 		return RenewalWaitResult::wait_failed;
 	}
-	return renew_ticket_only(master_host, basic_auth, error) ?
-		RenewalWaitResult::renewed : RenewalWaitResult::renewal_failed;
+	if (renew_ticket_only(master_host, basic_auth, error)) return RenewalWaitResult::renewed;
+	if (error == "account is banned from Convergence voice") return RenewalWaitResult::account_banned;
+	return RenewalWaitResult::renewal_failed;
 }
 
 int launch_game(const std::wstring& game_path) {
@@ -684,6 +685,15 @@ int launch_game(const std::wstring& game_path) {
 			std::fprintf(stderr, "voice_login: %s\n", renewal_error.c_str());
 			break;
 		}
+		if (result == RenewalWaitResult::account_banned) {
+			std::fprintf(stderr, "voice_login: the account is banned from Convergence; closing UT4\n");
+			if (!TerminateProcess(process.hProcess, 1))
+				std::fprintf(stderr, "voice_login: could not close UT4 after ban (error %lu)\n", GetLastError());
+			MessageBoxW(nullptr,
+				L"This account is banned from Convergence voice. UT4 has been closed.",
+				L"Convergence account banned", MB_OK | MB_ICONWARNING);
+			break;
+		}
 		if (result == RenewalWaitResult::renewal_failed) {
 			std::fprintf(stderr, "voice_login: background ticket renewal failed: %s\n", renewal_error.c_str());
 			// Keep waiting on the game process; the next interval retries
@@ -756,8 +766,12 @@ bool enroll_ticket(const std::wstring& ticket_host, unsigned short ticket_port, 
 	std::string request_body = ticket_service::json_object_single_field("exchange_code", exchange_code);
 	std::string response;
 	if (!ticket_service::https_post(ticket_host, ticket_port, L"/enroll", std::string(), "application/json",
-			request_body, response, error))
+			request_body, response, error)) {
+		std::string api_error;
+		if (ticket_service::json_string_field(response, "error", api_error) && api_error == "convergence_banned")
+			error = "account is banned from Convergence voice";
 		return false;
+	}
 	std::string ticket_hex;
 	if (!ticket_service::json_string_field(response, "ticket", ticket_hex)) {
 		error = "ticket_service response had no ticket";
@@ -795,7 +809,8 @@ bool renew_voice_ticket(const std::wstring& master_host, const std::string& acce
 	wipe(enroll_code);
 	if (!enrolled) {
 		SecureZeroMemory(relay_key.data(), relay_key.size());
-		error = "voice ticket enrollment failed: " + error;
+		if (error != "account is banned from Convergence voice")
+			error = "voice ticket enrollment failed: " + error;
 		return false;
 	}
 

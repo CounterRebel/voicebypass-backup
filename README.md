@@ -60,9 +60,9 @@ several critical usability fixes:
   every launch, fixing a bug where voice chat silently stopped working once
   the relay ticket expired (roughly every 6 hours).
 - `voice-bans.txt` is also the Convergence ban authority. New Convergence
-  enrollment is refused, and active games owned by the official Convergence
-  launcher are closed after a signed-ticket status check; regular unmodified
-  UT4 is unaffected and the player is directed to restore the original DLLs.
+  enrollment is refused, and active games launched through either supported
+  Convergence launch path are closed after the next signed-ticket renewal
+  check; regular unmodified UT4 is unaffected.
 - The current standalone launch script no longer checks for updates, and the
   source installer rejects the legacy update command. Older distributed
   packages still contain the original updater and are not changed by a build.

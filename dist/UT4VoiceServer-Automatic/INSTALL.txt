@@ -41,10 +41,10 @@ Replace ACCOUNT_ID below with the verified 32-character hexadecimal ID:
 & "$env:ProgramFiles\UT4VoiceServer\Manage-VoiceBans.ps1" -Action List
 
 Ban and unban restart the relay and disconnect all current voice users. The
-same list blocks new Convergence enrollment; active games started through the
-Convergence launcher are closed on their next authenticated status check and the
-player is directed to use "Uninstall / restore previous DLLs". Regular unmodified
-UT4, UT4 hubs, and the master server are not banned. Bans are preserved when the
+same list blocks new Convergence enrollment; both supported Convergence launch
+paths refuse banned accounts and close active games after the next authenticated
+voice-ticket renewal check. Regular unmodified UT4, UT4 hubs, and the master
+server are not banned. Bans are preserved when the
 installer is rerun. Missing or invalid ban files prevent the relay from starting
 and make the ticket service fail closed. Account IDs and logs should be kept private.
 
