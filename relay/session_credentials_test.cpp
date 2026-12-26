@@ -67,6 +67,23 @@ int main() {
 	key.fill(1);
 	check(!SessionCredentials::load(ticket, key, error) && ticket.empty() && key == secure::Key{},
 		"malformed isolated session fails closed without credentials");
+
+	plaintext[0] = 'N';
+	const std::size_t expiry_offset = 9 + 1 + Ticket::account_id_size;
+	for (std::size_t i = 0; i < 8; ++i) plaintext[expiry_offset + i] = 0;
+	check(write_protected(path, plaintext), "expired-ticket session written");
+	ticket.assign(4, 1);
+	key.fill(1);
+	check(!SessionCredentials::load(ticket, key, error) && ticket.empty() && key == secure::Key{},
+		"expired isolated session fails closed without credentials");
+
+	SetEnvironmentVariableW(L"NCP_CONVERGENCE_SESSION_FILE", L"relative-session-file.bin");
+	ticket.assign(4, 1);
+	key.fill(1);
+	check(!SessionCredentials::load(ticket, key, error) && ticket.empty() && key == secure::Key{},
+		"non-absolute session path fails closed without credentials");
+	SetEnvironmentVariableW(L"NCP_CONVERGENCE_SESSION_FILE", path);
+
 	DeleteFileW(path);
 	SetEnvironmentVariableA("NCP_CONVERGENCE_MODE", nullptr);
 	SetEnvironmentVariableW(L"NCP_CONVERGENCE_SESSION_FILE", nullptr);
