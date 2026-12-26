@@ -13,21 +13,17 @@ The standalone client uses the community master server for account login; it
 does not replace the game's native friends panel.
 
 The launcher integration packages the voice SDK and speaking overlay DLLs. Its
-Add-ons page also includes an optional Convergence Friends List using the
+Add-ons page also includes an optional Convergence voice integration using the
 launcher's existing account, without the standalone client or its updater.
-Enable voice before enabling the list; turning voice off also turns the list off.
-The launcher opens the separate Convergence Friends List window after a voice
-launch. It shows accepted friends, requests, and advertised match presence;
-voice-only presence is not yet available through the launcher. Use Alt+Tab to
-reach the window while playing. The launcher must stay open for the window's
-session; when the launch setting is Close, it minimizes instead while friends
-are enabled. To join an advertised joinable friend, start UT4, select the
-friend, and choose Join Friend's Match. The client sends a best-effort join
-request to the master server and then injects the console command into the
-selected game window; the endpoint does not confirm eligibility or guarantee
-entry. If the handoff fails or is interrupted, check the game before retrying.
+The separate UT4 Community Launcher also provides the friends list in its
+existing account card: friends load on demand, presence is server-reported,
+and joining uses the launcher's normal connect flow. It does not use this
+standalone client's keyboard-injection join path. Friends requests and join
+requests use the community master server; its join endpoint does not confirm
+eligibility or guarantee entry. The launcher integration remains opt-in and
+requires a compatible signed manifest offer before it can be installed.
 Other launcher features, such as its server browser, belong to the separate
-community launcher. The addon integration remains under development.
+community launcher.
 
 ## Current status
 
